@@ -173,6 +173,32 @@
       font-size: 14px;
     }
 
+    /* Skeleton: ma'lumot kelguncha ko'rinadigan bo'sh kartalar */
+    @keyframes shimmer {
+      0%   { background-position: -400px 0; }
+      100% { background-position: 400px 0; }
+    }
+    .skeleton {
+      background: linear-gradient(90deg, var(--surface) 25%, var(--surface2) 50%, var(--surface) 75%);
+      background-size: 800px 100%;
+      animation: shimmer 1.4s infinite linear;
+      border-radius: 8px;
+    }
+    .skeleton-card { height: 58px; margin-bottom: 8px; border-radius: var(--radius); }
+    .skeleton-slot { height: 40px; }
+
+    /* Qayta urinish tugmasi */
+    .retry-btn {
+      width: 100%;
+      padding: 12px;
+      background: var(--surface);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+
     /* Yuklanmoqda */
     .loading {
       text-align: center;
@@ -190,13 +216,20 @@
   <!-- 1. XIZMAT TANLASH -->
   <div class="section">
     <div class="section-title">Xizmatni tanlang</div>
-    <div id="services-list"></div>
+    <div id="services-list">
+      <div class="skeleton skeleton-card"></div>
+      <div class="skeleton skeleton-card"></div>
+      <div class="skeleton skeleton-card"></div>
+    </div>
   </div>
 
   <!-- 2. USTA TANLASH -->
   <div class="section">
     <div class="section-title">Ustani tanlang</div>
-    <div id="masters-list"></div>
+    <div id="masters-list">
+      <div class="skeleton skeleton-card"></div>
+      <div class="skeleton skeleton-card"></div>
+    </div>
   </div>
 
   <!-- 3. SANA TANLASH -->
@@ -308,10 +341,16 @@
       if (!selectedDate || !selectedMaster) return;
 
       const container = document.getElementById('slots-container');
-      container.innerHTML = '<div class="loading">Yuklanmoqda...</div>';
+      container.innerHTML = Array(8).fill('<div class="skeleton skeleton-slot"></div>').join('');
+
+      // 10 soniyadan keyin javob bo'lmasa, so'rovni bekor qilamiz
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 10000);
 
       try {
-        const res = await fetch(`/api/slots/${selectedDate}/${selectedMaster.id}`);
+        const res = await fetch(`/api/slots/${selectedDate}/${selectedMaster.id}`, { signal: controller.signal });
+        clearTimeout(timer);
+        if (!res.ok) throw new Error('Server xatosi');
         const data = await res.json();
 
         container.innerHTML = data.slots.map(s => `
@@ -329,7 +368,12 @@
           });
         });
       } catch (error) {
-        container.innerHTML = '<div class="error">Vaqt yuklashda xato</div>';
+        clearTimeout(timer);
+        container.innerHTML = `
+          <div class="error" style="grid-column: 1 / -1;">Vaqtlarni yuklab bo'lmadi</div>
+          <button class="retry-btn" id="retry-slots" style="grid-column: 1 / -1;">Qayta urinish</button>
+        `;
+        document.getElementById('retry-slots').addEventListener('click', loadSlots);
       }
     }
 
