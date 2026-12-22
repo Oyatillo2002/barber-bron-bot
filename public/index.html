@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="uz">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Barber Bron</title>
+  <script src="https://telegram.org/js/telegram-web-app.js"></script>
+  <style>
+    /* ===== TEMA O'ZGARUVCHILARI ===== */
+    :root {
+      --bg:        #ffffff;
+      --surface:   #f4f4f5;
+      --surface2:  #e4e4e7;
+      --text:      #18181b;
+      --text2:     #52525b;
+      --muted:     #71717a;
+      --border:    #e4e4e7;
+      --accent:    #d4a017;
+      --accent-ink:#1a1200;
+      --danger:    #ef4444;
+      --success:   #10b981;
+      --radius:    12px;
+    }
+
+    [data-theme="dark"] {
+      --bg:        #18181b;
+      --surface:   #27272a;
+      --surface2:  #3f3f46;
+      --text:      #fafafa;
+      --text2:     #d4d4d8;
+      --muted:     #a1a1aa;
+      --border:    #3f3f46;
+      --accent:    #e0b53c;
+      --accent-ink:#1a1200;
+    }
+
+    /* ===== ASOSIY STILLAR ===== */
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 16px;
+      line-height: 1.5;
+      padding: 16px;
+      padding-bottom: 100px;
+      transition: background .25s, color .25s;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    h1 { font-size: 22px; margin-bottom: 4px; }
+    .subtitle { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
+
+    .section { margin-bottom: 20px; }
+    .section-title {
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--text2);
+      text-transform: uppercase;
+      letter-spacing: .5px;
+      margin-bottom: 10px;
+    }
+
+    /* Kartalar */
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px;
+      margin-bottom: 8px;
+      cursor: pointer;
+      transition: all .2s;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .card:active { transform: scale(.98); }
+    .card.selected {
+      border-color: var(--accent);
+      background: var(--surface2);
+      box-shadow: 0 0 0 2px var(--accent);
+    }
+    .card-name { font-weight: 500; }
+    .card-meta { color: var(--muted); font-size: 13px; margin-top: 2px; }
+    .card-price { font-weight: 700; color: var(--accent); }
+
+    /* Vaqt slotlari */
+    .slots-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 8px;
+    }
+    .slot {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px 4px;
+      text-align: center;
+      font-size: 14px;
+      font-weight: 500;
+      cursor: pointer;
+      transition: all .2s;
+    }
+    .slot:active { transform: scale(.95); }
+    .slot.selected {
+      background: var(--accent);
+      color: var(--accent-ink);
+      border-color: var(--accent);
+    }
+    .slot.booked {
+      opacity: .4;
+      cursor: not-allowed;
+      text-decoration: line-through;
+    }
+
+    /* Forma */
+    .form-group { margin-bottom: 12px; }
+    .form-group label {
+      display: block;
+      font-size: 13px;
+      color: var(--text2);
+      margin-bottom: 6px;
+    }
+    .form-group input {
+      width: 100%;
+      padding: 12px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-size: 16px;
+      transition: border-color .2s;
+    }
+    .form-group input:focus {
+      outline: none;
+      border-color: var(--accent);
+    }
+
+    /* Tugma */
+    .btn-primary {
+      position: fixed;
+      bottom: 0;
+      left: 0;
+      right: 0;
+      background: var(--accent);
+      color: var(--accent-ink);
+      border: none;
+      padding: 16px;
+      font-size: 16px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: opacity .2s;
+    }
+    .btn-primary:active { opacity: .8; }
+    .btn-primary:disabled {
+      opacity: .5;
+      cursor: not-allowed;
+    }
+
+    /* Xato xabari */
+    .error {
+      background: var(--danger);
+      color: white;
+      padding: 12px;
+      border-radius: 8px;
+      margin-bottom: 12px;
+      font-size: 14px;
+    }
+
+    /* Yuklanmoqda */
+    .loading {
+      text-align: center;
+      color: var(--muted);
+      padding: 20px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Barber Bron</h1>
+  <p class="subtitle">Xizmat tanlang va vaqt belgilang</p>
+
+  <div id="error-box"></div>
+
+  <!-- 1. XIZMAT TANLASH -->
+  <div class="section">
+    <div class="section-title">Xizmatni tanlang</div>
+    <div id="services-list"></div>
+  </div>
+
+  <!-- 2. USTA TANLASH -->
+  <div class="section">
+    <div class="section-title">Ustani tanlang</div>
+    <div id="masters-list"></div>
+  </div>
+
+  <!-- 3. SANA TANLASH -->
+  <div class="section">
+    <div class="section-title">Sanani tanlang</div>
+    <div class="form-group">
+      <input type="date" id="date-input" />
+    </div>
+  </div>
+
+  <!-- 4. VAQT TANLASH -->
+  <div class="section">
+    <div class="section-title">Vaqtni tanlang</div>
+    <div id="slots-container" class="slots-grid"></div>
+  </div>
+
+  <!-- 5. MIJOZ MA'LUMOTLARI -->
+  <div class="section">
+    <div class="section-title">Ma'lumotlaringiz</div>
+    <div class="form-group">
+      <label>Ismingiz</label>
+      <input type="text" id="client-name" placeholder="Ali Valiyev" />
+    </div>
+    <div class="form-group">
+      <label>Telefon raqam</label>
+      <input type="tel" id="client-phone" placeholder="+998 90 123 45 67" />
+    </div>
+  </div>
+
+  <!-- BRON QILISH TUGMASI -->
+  <button class="btn-primary" id="book-btn" disabled>Bron qilish</button>
+
+  <script>
+    const tg = window.Telegram.WebApp;
+    tg.expand();
+
+    // ===== TEMA AVTOMATIK MOSLASHISH =====
+    function applyTheme(mode) {
+      document.documentElement.setAttribute('data-theme', mode);
+    }
+
+    const system = tg.colorScheme
+      || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+    applyTheme(system);
+
+    tg.onEvent('themeChanged', () => applyTheme(tg.colorScheme));
+
+    // ===== MA'LUMOTLAR (mijoz uchun o'zgartiriladi) =====
+    const SERVICES = [
+      { id: 1, name: 'Soch olish', duration: '30 daqiqa', price: '50,000 so\'m' },
+      { id: 2, name: 'Soqol olish', duration: '20 daqiqa', price: '30,000 so\'m' },
+      { id: 3, name: 'Soch + soqol', duration: '50 daqiqa', price: '70,000 so\'m' },
+    ];
+
+    const MASTERS = [
+      { id: 1, name: 'Usta Ali' },
+      { id: 2, name: 'Usta Vali' },
+    ];
+
+    // ===== HOLAT =====
+    let selectedService = null;
+    let selectedMaster = null;
+    let selectedDate = null;
+    let selectedTime = null;
+
+    // ===== UI RENDER =====
+    function renderServices() {
+      const container = document.getElementById('services-list');
+      container.innerHTML = SERVICES.map(s => `
+        <div class="card" data-id="${s.id}">
+          <div>
+            <div class="card-name">${s.name}</div>
+            <div class="card-meta">${s.duration}</div>
+          </div>
+          <div class="card-price">${s.price}</div>
+        </div>
+      `).join('');
+
+      container.querySelectorAll('.card').forEach(card => {
+        card.addEventListener('click', () => {
+          container.querySelectorAll('.card').forEach(c => c.classList.remove('selected'));
+          card.classList.add('selected');
+          selectedService = SERVICES.find(s => s.id === parseInt(card.dataset.id));
+          checkForm();
+        });
+      });
+    }
+
+    function renderMasters() {
+      const container = document.getElementById('masters-list');
+      container.innerHTML = MASTERS.map(m => `
+        <div class="card" data-id="${m.id}">
+          <div class="card-name">${m.name}</div>
+        </div>
+      `).join('');
+
+      container.querySelectorAll('.card').forEach(card => {
+        card.addEventListener('click', () => {
+          container.querySelectorAll('.card').forEach(c => c.classList.remove('selected'));
+          card.classList.add('selected');
+          selectedMaster = MASTERS.find(m => m.id === parseInt(card.dataset.id));
+          if (selectedDate) loadSlots();
+          checkForm();
+        });
+      });
+    }
+
+    async function loadSlots() {
+      if (!selectedDate || !selectedMaster) return;
+
+      const container = document.getElementById('slots-container');
+      container.innerHTML = '<div class="loading">Yuklanmoqda...</div>';
+
+      try {
+        const res = await fetch(`/api/slots/${selectedDate}/${selectedMaster.id}`);
+        const data = await res.json();
+
+        container.innerHTML = data.slots.map(s => `
+          <div class="slot ${s.booked ? 'booked' : ''}" data-time="${s.time}">
+            ${s.time}
+          </div>
+        `).join('');
+
+        container.querySelectorAll('.slot:not(.booked)').forEach(slot => {
+          slot.addEventListener('click', () => {
+            container.querySelectorAll('.slot').forEach(s => s.classList.remove('selected'));
+            slot.classList.add('selected');
+            selectedTime = slot.dataset.time;
+            checkForm();
+          });
+        });
+      } catch (error) {
+        container.innerHTML = '<div class="error">Vaqt yuklashda xato</div>';
+      }
+    }
+
+    // ===== SANA TANLASH =====
+    document.getElementById('date-input').addEventListener('change', (e) => {
+      selectedDate = e.target.value;
+      if (selectedMaster) loadSlots();
+      checkForm();
+    });
+
+    // ===== FORMANI TEKSHIRISH =====
+    function checkForm() {
+      const name = document.getElementById('client-name').value.trim();
+      const phone = document.getElementById('client-phone').value.trim();
+      const btn = document.getElementById('book-btn');
+
+      btn.disabled = !(selectedService && selectedMaster && selectedDate && selectedTime && name && phone);
+    }
+
+    document.getElementById('client-name').addEventListener('input', checkForm);
+    document.getElementById('client-phone').addEventListener('input', checkForm);
+
+    // ===== BRON QILISH =====
+    document.getElementById('book-btn').addEventListener('click', async () => {
+      const btn = document.getElementById('book-btn');
+      const errorBox = document.getElementById('error-box');
+      errorBox.innerHTML = '';
+      btn.disabled = true;
+      btn.textContent = 'Yuborilmoqda...';
+
+      try {
+        const res = await fetch('/api/booking', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            initData: tg.initData,
+            service: selectedService.name,
+            master: selectedMaster.name,
+            date: selectedDate,
+            time: selectedTime,
+            clientName: document.getElementById('client-name').value.trim(),
+            clientPhone: document.getElementById('client-phone').value.trim(),
+          })
+        });
+
+        const data = await res.json();
+
+        if (!res.ok) {
+          throw new Error(data.error || 'Xatolik yuz berdi');
+        }
+
+        tg.showPopup({
+          title: '✅ Muvaffaqiyatli!',
+          message: `Buyurtmangiz qabul qilindi!\n\n📅 ${selectedDate}\n⏰ ${selectedTime}\n💇 ${selectedService.name}\n👨‍🎨 ${selectedMaster.name}`,
+          buttons: [{ type: 'ok' }]
+        });
+
+        tg.close();
+
+      } catch (error) {
+        errorBox.innerHTML = `<div class="error">${error.message}</div>`;
+        btn.disabled = false;
+        btn.textContent = 'Bron qilish';
+      }
+    });
+
+    // ===== BOSHLANG'ICH RENDER =====
+    renderServices();
+    renderMasters();
+
+    // Bugungi sanani minimum qilish
+    const today = new Date().toISOString().split('T')[0];
+    document.getElementById('date-input').min = today;
+  </script>
+</body>
+</html>
