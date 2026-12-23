@@ -478,6 +478,24 @@ app.post('/api/telegram-webhook', async (req, res) => {
   res.sendStatus(200);
 });
 
+// Vaqtinchalik diagnostika: webhook holatini ko'rsatadi (SETUP_KEY bilan himoyalangan)
+app.get('/api/setup-webhook', async (req, res) => {
+  if (!process.env.SETUP_KEY || req.query.key !== process.env.SETUP_KEY || !BOT_TOKEN) {
+    return res.sendStatus(404);
+  }
+  try {
+    const set = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/setWebhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url: `${APP_URL}/api/telegram-webhook`, secret_token: WEBHOOK_SECRET, allowed_updates: ['message'] }),
+    }).then(r => r.json());
+    const info = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/getWebhookInfo`).then(r => r.json());
+    res.json({ set, info });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // ===== STATIC (ENG OXIRIDA!) =====
 app.use(express.static(path.join(__dirname, 'public')));
 
