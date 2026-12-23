@@ -478,6 +478,63 @@ app.post('/api/telegram-webhook', async (req, res) => {
   res.sendStatus(200);
 });
 
+// ===== KUNLIK WEBHOOK TEKSHIRUVI (Vercel Cron) =====
+async function tgCall(method, body) {
+  const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/${method}`, {
+    method: body ? 'POST' : 'GET',
+    headers: { 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  return r.json();
+}
+
+function adviceFor(lastError) {
+  const e = (lastError || '').toLowerCase();
+  if (e.includes('wrong response') || e.includes('status code')) {
+    return '1) Vercel panelida oxirgi deploy READY ekanini tekshiring.\n2) Runtime Logs da /api/telegram-webhook xatolarini qarang.\n3) Muammo tuzatilgach, bitta marta qayta deploy qiling.';
+  }
+  if (e.includes('ssl') || e.includes('certificate')) {
+    return '1) Domen (APP_URL) HTTPS sertifikati bilan ishlayotganini tekshiring.\n2) Vercel Domains bo\'limida domen "Valid" ekanini qarang.';
+  }
+  if (e.includes('timed out') || e.includes('connection') || e.includes('timeout')) {
+    return '1) Vercel funksiyasi javob bermayapti: Runtime Logs ni tekshiring.\n2) Qayta deploy qiling.';
+  }
+  return '1) Vercel Deployments va Runtime Logs ni tekshiring.\n2) Botga /start yozib, tugmalar chiqishini sinang.\n3) Hal bo\'lmasa, menga xatoni yuboring, men tuzataman.';
+}
+
+app.get('/api/cron/webhook-check', async (req, res) => {
+  if (!process.env.CRON_SECRET || req.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
+    return res.sendStatus(401);
+  }
+  try {
+    // Har safar webhook'ni qayta o'rnatamiz (o'z-o'zidan tiklanadi)
+    const setRes = await tgCall('setWebhook', {
+      url: `${APP_URL}/api/telegram-webhook`,
+      secret_token: WEBHOOK_SECRET,
+      allowed_updates: ['message'],
+    });
+    const info = (await tgCall('getWebhookInfo')).result || {};
+    const pending = info.pending_update_count || 0;
+
+    const problems = [];
+    if (!setRes.ok) problems.push(`Webhook o'rnatilmadi: ${setRes.description || 'noma\'lum xato'}`);
+    if (info.url !== `${APP_URL}/api/telegram-webhook`) problems.push('Webhook manzili noto\'g\'ri');
+    if (info.last_error_message) problems.push(`Telegram xatosi: ${info.last_error_message}`);
+    if (pending > 5) problems.push(`${pending} ta xabar navbatda kutmoqda`);
+
+    const text = problems.length === 0
+      ? `✅ Kunlik tekshiruv: bot webhook'i ishlayapti.\n\nNavbatdagi xabarlar: ${pending}`
+      : `⚠️ Kunlik tekshiruv: muammo topildi\n\n${problems.map(p => '• ' + p).join('\n')}\n\nNima qilish kerak:\n${adviceFor(info.last_error_message || problems.join(' '))}`;
+
+    await sendTelegram(ADMIN_CHAT_ID, text);
+    res.json({ ok: problems.length === 0, problems, pending });
+  } catch (e) {
+    console.error('webhook-check:', e);
+    await sendTelegram(ADMIN_CHAT_ID, `⚠️ Kunlik tekshiruv bajarilmadi: ${e.message}\n\nNima qilish kerak:\n${adviceFor(e.message)}`);
+    res.status(500).json({ error: e.message });
+  }
+});
+
 // ===== STATIC (ENG OXIRIDA!) =====
 app.use(express.static(path.join(__dirname, 'public')));
 

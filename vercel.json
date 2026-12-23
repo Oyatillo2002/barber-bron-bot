@@ -19,5 +19,11 @@
       "src": "/(.*)",
       "dest": "public/$1"
     }
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/webhook-check",
+      "schedule": "0 4 * * *"
+    }
   ]
 }
