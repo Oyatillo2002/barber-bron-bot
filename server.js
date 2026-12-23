@@ -463,6 +463,7 @@ app.post('/api/telegram-webhook', async (req, res) => {
   try {
     const msg = req.body && req.body.message;
     const text = msg && msg.text ? msg.text.trim().toLowerCase() : '';
+    console.log('webhook update:', text || '(no text)', msg && msg.from ? msg.from.id : '');
     if (msg && msg.from && /^\/?start(@\S+)?$/.test(text)) {
       const { bookings } = await visibleBookings(String(msg.from.id));
       // Ikkala tugma bir qatorda, yangi foydalanuvchi uchun faqat bittasi
