@@ -455,27 +455,35 @@ app.post('/api/booking/edit', async (req, res) => {
   }
 });
 
-// Telegram webhook: /start tugmalarini yuboradi
+// Telegram webhook: /start (yoki start) bosilganda tugmalarni yuboradi
 app.post('/api/telegram-webhook', async (req, res) => {
   if (WEBHOOK_SECRET && req.get('X-Telegram-Bot-Api-Secret-Token') !== WEBHOOK_SECRET) {
     return res.sendStatus(403);
   }
   try {
     const msg = req.body && req.body.message;
-    if (msg && msg.text && msg.text.startsWith('/start') && msg.from) {
+    const text = msg && msg.text ? msg.text.trim().toLowerCase() : '';
+    if (msg && msg.from && /^\/?start(@\S+)?$/.test(text)) {
       const { bookings } = await visibleBookings(String(msg.from.id));
-      const keyboard = [[{ text: 'Bron qilish', web_app: { url: APP_URL } }]];
+      // Ikkala tugma bir qatorda, yangi foydalanuvchi uchun faqat bittasi
+      const row = [{ text: 'Bron qilish', web_app: { url: APP_URL } }];
       if (bookings.length > 0) {
-        keyboard.push([{ text: 'Bronlarni ko\'rish', web_app: { url: `${APP_URL}/?view=bookings` } }]);
+        row.push({ text: 'Bronlarni ko\'rish', web_app: { url: `${APP_URL}/?view=bookings` } });
       }
       await sendTelegram(msg.chat.id, 'Assalomu alaykum! Quyidagilardan birini tanlang:', {
-        reply_markup: { inline_keyboard: keyboard },
+        reply_markup: { inline_keyboard: [row] },
       });
     }
   } catch (e) {
     console.error('webhook:', e);
   }
   res.sendStatus(200);
+});
+
+// Vaqtinchalik: webhook holati (CRON_SECRET bilan himoyalangan)
+app.get('/api/webhook-status', async (req, res) => {
+  if (!process.env.CRON_SECRET || req.query.key !== process.env.CRON_SECRET) return res.sendStatus(404);
+  res.json((await tgCall('getWebhookInfo')).result || {});
 });
 
 // ===== KUNLIK WEBHOOK TEKSHIRUVI (Vercel Cron) =====
