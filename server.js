@@ -1,6 +1,7 @@
 require('dotenv').config();
 const express = require('express');
 const CryptoJS = require('crypto-js');
+const crypto = require('crypto');
 const path = require('path');
 
 const app = express();
@@ -9,8 +10,10 @@ app.use(express.json());
 const BOT_TOKEN = process.env.BOT_TOKEN;
 const ADMIN_CHAT_ID = process.env.ADMIN_CHAT_ID;
 const PORT = process.env.PORT || 3000;
+const APP_URL = process.env.APP_URL || 'https://barber-bron-bot.vercel.app';
+const TZ = '+05:00'; // Toshkent vaqti
 
-// Ustalarning Telegram ID'lari, masalan: {"Usta Ali":"123456789","Usta Vali":"987654321"}
+// Ustalar: {"Usta Ali":"8241477181"}
 let MASTER_IDS = {};
 try {
   MASTER_IDS = JSON.parse(process.env.MASTER_IDS || '{}');
@@ -18,7 +21,10 @@ try {
   console.error('MASTER_IDS JSON noto\'g\'ri:', e.message);
 }
 
-const TZ = '+05:00'; // Toshkent vaqti
+// Telegram webhook'ni tekshirish uchun maxfiy qiymat (BOT_TOKEN'dan olinadi)
+const WEBHOOK_SECRET = BOT_TOKEN
+  ? crypto.createHash('sha256').update(BOT_TOKEN).digest('hex').slice(0, 32)
+  : null;
 
 // ===== SAQLASH (Upstash, sozlanmagan bo'lsa xotirada) =====
 let redis = null;
@@ -41,12 +47,15 @@ const store = {
     if (redis) return redis.get(key);
     return mem.has(key) ? mem.get(key) : null;
   },
-  // Faqat yo'q bo'lsa yozadi (slot band qilish uchun)
   async setNX(key, value, ttl) {
     if (redis) return (await redis.set(key, value, { nx: true, ex: ttl })) === 'OK';
     if (mem.has(key)) return false;
     mem.set(key, value);
     return true;
+  },
+  async set(key, value, ttl) {
+    if (redis) return redis.set(key, value, { ex: ttl });
+    mem.set(key, value);
   },
   async del(key) {
     if (redis) return redis.del(key);
@@ -67,7 +76,17 @@ const store = {
   },
 };
 
-// Bron muddati: slot vaqtidan 1 kun keyin (24 soatlik xato tuzatildi)
+// Upstash JSON qiymatni o'zi obyektga aylantirishi mumkin, shuning uchun ikkala holatni ham qabul qilamiz
+function parseStored(raw) {
+  if (raw === null || raw === undefined) return null;
+  return typeof raw === 'string' ? JSON.parse(raw) : raw;
+}
+
+async function loadBooking(key) {
+  if (typeof key !== 'string' || !key.startsWith('slot:')) return null;
+  return parseStored(await store.get(key));
+}
+
 function ttlUntilSlot(date, time) {
   const end = new Date(`${date}T${time}:00${TZ}`).getTime();
   const secs = Math.floor((end - Date.now()) / 1000) + 86400;
@@ -78,7 +97,35 @@ function slotEnd(date, time) {
   return new Date(`${date}T${time}:00${TZ}`).getTime() + 60 * 60 * 1000;
 }
 
-// ===== TELEGRAM INITDATA =====
+function todayTashkent() {
+  return new Date(Date.now() + 5 * 3600 * 1000).toISOString().slice(0, 10);
+}
+
+// ===== ROLLAR =====
+function isAdmin(userId) {
+  return !!ADMIN_CHAT_ID && String(ADMIN_CHAT_ID) === String(userId);
+}
+
+function masterNameFor(userId) {
+  return Object.keys(MASTER_IDS).find((name) => String(MASTER_IDS[name]) === String(userId)) || null;
+}
+
+// Kunlik limit: admin 2 ta, oddiy foydalanuvchi 1 ta
+function maxPerDay(userId) {
+  return isAdmin(userId) ? 2 : 1;
+}
+
+async function userBookingsOnDate(userId, date, excludeId) {
+  let count = 0;
+  for (const key of await store.smembers(`user:${userId}:bookings`)) {
+    if (key === excludeId) continue;
+    const b = await loadBooking(key);
+    if (b && b.date === date) count++;
+  }
+  return count;
+}
+
+// ===== INITDATA =====
 function verifyInitData(initData) {
   if (!initData) return false;
   if (process.env.SKIP_INITDATA === 'true' && process.env.NODE_ENV !== 'production') {
@@ -88,17 +135,13 @@ function verifyInitData(initData) {
     const params = new URLSearchParams(initData);
     const hash = params.get('hash');
     if (!hash) return false;
-
     params.delete('hash');
-
     const dataCheckString = Array.from(params.entries())
       .sort(([a], [b]) => a.localeCompare(b))
       .map(([k, v]) => `${k}=${v}`)
       .join('\n');
-
     const secret = CryptoJS.HmacSHA256(BOT_TOKEN, 'WebAppData');
     const computedHash = CryptoJS.HmacSHA256(dataCheckString, secret).toString();
-
     return computedHash === hash;
   } catch (e) {
     console.error('verifyInitData error:', e);
@@ -106,7 +149,6 @@ function verifyInitData(initData) {
   }
 }
 
-// initData ichidagi foydalanuvchi (faqat tekshiruvdan o'tgandan keyin chaqiring)
 function getUser(initData) {
   try {
     const user = new URLSearchParams(initData).get('user');
@@ -118,30 +160,90 @@ function getUser(initData) {
   }
 }
 
-// Foydalanuvchi usta ekanini aniqlaydi: qaysi usta nomi
-function masterNameFor(userId) {
-  return Object.keys(MASTER_IDS).find((name) => String(MASTER_IDS[name]) === String(userId)) || null;
-}
-
-// Admin: ADMIN_CHAT_ID (shaxsiy chatda chat ID = user ID)
-function isAdmin(userId) {
-  return !!ADMIN_CHAT_ID && String(ADMIN_CHAT_ID) === String(userId);
-}
-
-async function notify(chatId, text) {
+// ===== TELEGRAM =====
+async function sendTelegram(chatId, text, extra = {}) {
   if (!BOT_TOKEN || !chatId) return;
   try {
     await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendMessage`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ chat_id: chatId, text }),
+      body: JSON.stringify({ chat_id: chatId, text, ...extra }),
     });
   } catch (e) {
-    console.error('notify:', e.message);
+    console.error('sendTelegram:', e.message);
   }
 }
 
-// ===== API ROUTELARI (STATIC DAN OLDIN!) =====
+async function ensureWebhook() {
+  if (!BOT_TOKEN) return;
+  try {
+    const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/setWebhook`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        url: `${APP_URL}/api/telegram-webhook`,
+        secret_token: WEBHOOK_SECRET,
+        allowed_updates: ['message'],
+      }),
+    });
+    console.log('setWebhook:', r.status);
+  } catch (e) {
+    console.error('setWebhook:', e.message);
+  }
+}
+
+// Foydalanuvchi ko'ra oladigan bronlar: admin hammasini, usta o'ziga tegishlilarini, mijoz o'zinikini
+async function visibleBookings(userId) {
+  const admin = isAdmin(userId);
+  const myMaster = masterNameFor(userId);
+  let keys;
+  if (admin) {
+    keys = await store.smembers('all:bookings');
+  } else {
+    keys = [...(await store.smembers(`user:${userId}:bookings`))];
+    if (myMaster) keys.push(...(await store.smembers(`master:${myMaster}:bookings`)));
+    keys = [...new Set(keys)];
+  }
+
+  const editUsed = (await store.get(`edit:${userId}:${todayTashkent()}`)) !== null;
+  const now = Date.now();
+  const out = [];
+
+  for (const key of keys) {
+    const b = await loadBooking(key);
+    if (!b) {
+      await store.srem('all:bookings', key);
+      continue;
+    }
+    if (slotEnd(b.date, b.time) < now) continue;
+
+    const own = String(b.clientId) === String(userId);
+    const canDelete = admin || own || (myMaster !== null && b.master === myMaster);
+    const canEdit = own && !editUsed;
+
+    out.push({
+      id: b.id,
+      date: b.date,
+      time: b.time,
+      master: b.master,
+      service: b.service,
+      clientName: b.clientName,
+      clientPhone: b.clientPhone,
+      own,
+      canEdit,
+      canDelete,
+    });
+  }
+
+  out.sort((a, b) => (b.own - a.own) || (a.date + a.time).localeCompare(b.date + b.time));
+  return {
+    role: admin ? 'admin' : myMaster ? 'master' : 'client',
+    bookings: out,
+    editUsed,
+  };
+}
+
+// ===== API (STATIC DAN OLDIN!) =====
 app.get('/api/health', (req, res) => res.json({ ok: true, redis: !!redis }));
 
 app.get('/api/slots/:date/:master', async (req, res) => {
@@ -168,8 +270,19 @@ app.post('/api/booking', async (req, res) => {
       return res.status(403).json({ error: 'InitData tekshiruvi o\'tmadi. Mini App ni Telegram ICHIDA oching.' });
     }
     const user = getUser(initData);
-    if (!user) {
-      return res.status(403).json({ error: 'Foydalanuvchi aniqlanmadi.' });
+    if (!user) return res.status(403).json({ error: 'Foydalanuvchi aniqlanmadi.' });
+
+    if (MASTER_IDS[master] !== undefined && String(MASTER_IDS[master]) === user.id) {
+      return res.status(403).json({ error: 'Usta o\'ziga o\'zi bron qila olmaydi.' });
+    }
+
+    const count = await userBookingsOnDate(user.id, date, null);
+    if (count >= maxPerDay(user.id)) {
+      return res.status(403).json({
+        error: maxPerDay(user.id) === 1
+          ? 'Bir kunda faqat bitta bron qilish mumkin. Bu sana uchun broningiz bor.'
+          : 'Bu sana uchun bron limiti (2 ta) tugagan.',
+      });
     }
 
     const key = `slot:${date}:${time}:${master}`;
@@ -193,9 +306,8 @@ app.post('/api/booking', async (req, res) => {
     await store.sadd('all:bookings', key);
 
     const msg = `🆕 Yangi buyurtma!\n\n👤 ${clientName}\n📞 ${clientPhone}\n💇 ${service}\n👨‍🎨 ${master}\n📅 ${date} ⏰ ${time}`;
-    await notify(ADMIN_CHAT_ID, msg);
-    const masterChat = MASTER_IDS[master];
-    if (masterChat) await notify(masterChat, msg);
+    await sendTelegram(ADMIN_CHAT_ID, msg);
+    if (MASTER_IDS[master]) await sendTelegram(MASTER_IDS[master], msg);
 
     res.json({ success: true });
   } catch (e) {
@@ -204,7 +316,6 @@ app.post('/api/booking', async (req, res) => {
   }
 });
 
-// Foydalanuvchining kelgusi bronlari: mijoz sifatida o'zinikini, usta sifatida o'ziga kelganlarni
 app.post('/api/my-bookings', async (req, res) => {
   try {
     const { initData } = req.body;
@@ -214,49 +325,13 @@ app.post('/api/my-bookings', async (req, res) => {
     const user = getUser(initData);
     if (!user) return res.status(403).json({ error: 'Foydalanuvchi aniqlanmadi.' });
 
-    const now = Date.now();
-    const bookings = [];
-
-    const collect = async (setKey, role) => {
-      for (const key of await store.smembers(setKey)) {
-        const raw = await store.get(key);
-        if (raw === null) {
-          // Muddati tugagan yoki o'chirilgan bron: ro'yxatdan olib tashlaymiz
-          await store.srem(setKey, key);
-          continue;
-        }
-        const b = JSON.parse(raw);
-        if (slotEnd(b.date, b.time) < now) continue;
-        bookings.push({
-          id: b.id,
-          date: b.date,
-          time: b.time,
-          master: b.master,
-          service: b.service,
-          role,
-          clientName: role !== 'client' ? b.clientName : undefined,
-          clientPhone: role !== 'client' ? b.clientPhone : undefined,
-        });
-      }
-    };
-
-    if (isAdmin(user.id)) {
-      await collect('all:bookings', 'admin');
-    } else {
-      await collect(`user:${user.id}:bookings`, 'client');
-      const myMaster = masterNameFor(user.id);
-      if (myMaster) await collect(`master:${myMaster}:bookings`, 'master');
-    }
-
-    bookings.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
-    res.json({ bookings });
+    res.json(await visibleBookings(user.id));
   } catch (e) {
     console.error('my-bookings:', e);
     res.status(500).json({ error: 'Server xatosi: ' + e.message });
   }
 });
 
-// Bronni bekor qilish: faqat bron egasi (mijoz) yoki o'sha usta
 app.post('/api/booking/cancel', async (req, res) => {
   try {
     const { initData, id } = req.body;
@@ -266,18 +341,13 @@ app.post('/api/booking/cancel', async (req, res) => {
     const user = getUser(initData);
     if (!user) return res.status(403).json({ error: 'Foydalanuvchi aniqlanmadi.' });
 
-    if (typeof id !== 'string' || !id.startsWith('slot:')) {
-      return res.status(400).json({ error: 'Noto\'g\'ri bron.' });
-    }
-
-    const raw = await store.get(id);
-    if (raw === null) return res.status(404).json({ error: 'Bron topilmadi yoki allaqachon bekor qilingan.' });
-    const b = JSON.parse(raw);
+    const b = await loadBooking(id);
+    if (!b) return res.status(404).json({ error: 'Bron topilmadi yoki allaqachon bekor qilingan.' });
 
     const admin = isAdmin(user.id);
-    const isClient = String(b.clientId) === user.id;
+    const own = String(b.clientId) === user.id;
     const isMaster = MASTER_IDS[b.master] !== undefined && String(MASTER_IDS[b.master]) === user.id;
-    if (!admin && !isClient && !isMaster) {
+    if (!admin && !own && !isMaster) {
       return res.status(403).json({ error: 'Bu bronni bekor qilish huquqingiz yo\'q.' });
     }
 
@@ -289,19 +359,16 @@ app.post('/api/booking/cancel', async (req, res) => {
     const details = `👤 ${b.clientName}\n📞 ${b.clientPhone}\n💇 ${b.service}\n👨‍🎨 ${b.master}\n📅 ${b.date} ⏰ ${b.time}`;
 
     if (admin) {
-      // Admin o'chirsa: faqat adminga xabar
-      await notify(ADMIN_CHAT_ID, `❌ Bron admin tomonidan bekor qilindi\n\n${details}`);
+      await sendTelegram(ADMIN_CHAT_ID, `❌ Bron admin tomonidan bekor qilindi\n\n${details}`);
     } else if (isMaster) {
-      // Usta o'chirsa: adminga, mijozga va o'sha ustaning o'ziga xabar
       const text = `❌ Bron usta tomonidan bekor qilindi\n\n${details}`;
-      await notify(ADMIN_CHAT_ID, text);
-      await notify(b.clientId, `Afsus, ustangiz ${b.date} ${b.time} dagi bronni bekor qildi. Iltimos, boshqa vaqt tanlang.`);
-      await notify(user.id, text);
+      await sendTelegram(ADMIN_CHAT_ID, text);
+      await sendTelegram(b.clientId, `Afsus, ustangiz ${b.date} ${b.time} dagi bronni bekor qildi. Iltimos, boshqa vaqt tanlang.`);
+      await sendTelegram(user.id, text);
     } else {
-      // Mijoz o'chirsa: adminga va usta(lar)ga xabar
       const text = `❌ Bron mijoz tomonidan bekor qilindi\n\n${details}`;
-      await notify(ADMIN_CHAT_ID, text);
-      if (MASTER_IDS[b.master]) await notify(MASTER_IDS[b.master], text);
+      await sendTelegram(ADMIN_CHAT_ID, text);
+      if (MASTER_IDS[b.master]) await sendTelegram(MASTER_IDS[b.master], text);
     }
 
     res.json({ success: true });
@@ -311,12 +378,114 @@ app.post('/api/booking/cancel', async (req, res) => {
   }
 });
 
+// Bronni tahrirlash: faqat o'z bronini, kuniga bir marta
+app.post('/api/booking/edit', async (req, res) => {
+  try {
+    const { initData, id, service, master, date, time } = req.body;
+    if (!verifyInitData(initData)) {
+      return res.status(403).json({ error: 'InitData tekshiruvi o\'tmadi.' });
+    }
+    const user = getUser(initData);
+    if (!user) return res.status(403).json({ error: 'Foydalanuvchi aniqlanmadi.' });
+
+    const old = await loadBooking(id);
+    if (!old) return res.status(404).json({ error: 'Bron topilmadi.' });
+    if (String(old.clientId) !== user.id) {
+      return res.status(403).json({ error: 'Faqat o\'z broningizni tahrirlay olasiz.' });
+    }
+    if (slotEnd(old.date, old.time) < Date.now()) {
+      return res.status(403).json({ error: 'Bu bronning muddati o\'tgan.' });
+    }
+
+    const editKey = `edit:${user.id}:${todayTashkent()}`;
+    if ((await store.get(editKey)) !== null) {
+      return res.status(403).json({ error: 'Bugun bronni faqat bir marta tahrirlash mumkin.' });
+    }
+
+    if (!service || !master || !date || !time) {
+      return res.status(400).json({ error: 'Ma\'lumotlar to\'liq emas.' });
+    }
+    if (MASTER_IDS[master] !== undefined && String(MASTER_IDS[master]) === user.id) {
+      return res.status(403).json({ error: 'Usta o\'ziga o\'zi bron qila olmaydi.' });
+    }
+
+    const count = await userBookingsOnDate(user.id, date, id);
+    if (count >= maxPerDay(user.id)) {
+      return res.status(403).json({ error: 'Bu sana uchun bron limiti tugagan.' });
+    }
+
+    const newKey = `slot:${date}:${time}:${master}`;
+    if (newKey !== id && (await store.get(newKey)) !== null) {
+      return res.status(409).json({ error: 'Bu vaqt allaqachon band!' });
+    }
+
+    // Eskisini o'chiramiz, yangisini yozamiz; xato bo'lsa eskisini tiklaymiz
+    await store.del(id);
+    await store.srem(`user:${old.clientId}:bookings`, id);
+    await store.srem(`master:${old.master}:bookings`, id);
+    await store.srem('all:bookings', id);
+
+    const updated = { ...old, id: newKey, date, time, master, service, editedAt: Date.now() };
+    const ok = await store.setNX(newKey, JSON.stringify(updated), ttlUntilSlot(date, time));
+    if (!ok) {
+      await store.setNX(id, JSON.stringify(old), ttlUntilSlot(old.date, old.time));
+      await store.sadd(`user:${old.clientId}:bookings`, id);
+      await store.sadd(`master:${old.master}:bookings`, id);
+      await store.sadd('all:bookings', id);
+      return res.status(409).json({ error: 'Bu vaqt allaqachon band!' });
+    }
+
+    await store.sadd(`user:${old.clientId}:bookings`, newKey);
+    await store.sadd(`master:${master}:bookings`, newKey);
+    await store.sadd('all:bookings', newKey);
+    await store.set(editKey, '1', 86400);
+
+    const oldText = `${old.date} ${old.time} · ${old.service} · ${old.master}`;
+    const newText = `${date} ${time} · ${service} · ${master}`;
+    const text = `✏️ Bron tahrirlandi\n\n👤 ${old.clientName}\n📞 ${old.clientPhone}\nOldin: ${oldText}\nEndi: ${newText}`;
+    await sendTelegram(ADMIN_CHAT_ID, text);
+    if (MASTER_IDS[master]) await sendTelegram(MASTER_IDS[master], text);
+    if (MASTER_IDS[old.master] && old.master !== master) await sendTelegram(MASTER_IDS[old.master], text);
+    await sendTelegram(user.id, `✏️ Bron yangilandi: ${newText}`);
+
+    res.json({ success: true });
+  } catch (e) {
+    console.error('edit:', e);
+    res.status(500).json({ error: 'Server xatosi: ' + e.message });
+  }
+});
+
+// Telegram webhook: /start tugmalarini yuboradi
+app.post('/api/telegram-webhook', async (req, res) => {
+  if (WEBHOOK_SECRET && req.get('X-Telegram-Bot-Api-Secret-Token') !== WEBHOOK_SECRET) {
+    return res.sendStatus(403);
+  }
+  try {
+    const msg = req.body && req.body.message;
+    if (msg && msg.text && msg.text.startsWith('/start') && msg.from) {
+      const { bookings } = await visibleBookings(String(msg.from.id));
+      const keyboard = [[{ text: 'Bron qilish', web_app: { url: APP_URL } }]];
+      if (bookings.length > 0) {
+        keyboard.push([{ text: 'Bronlarni ko\'rish', web_app: { url: `${APP_URL}/?view=bookings` } }]);
+      }
+      await sendTelegram(msg.chat.id, 'Assalomu alaykum! Quyidagilardan birini tanlang:', {
+        reply_markup: { inline_keyboard: keyboard },
+      });
+    }
+  } catch (e) {
+    console.error('webhook:', e);
+  }
+  res.sendStatus(200);
+});
+
 // ===== STATIC (ENG OXIRIDA!) =====
 app.use(express.static(path.join(__dirname, 'public')));
 
-// ===== EXPORT =====
 module.exports = app;
 
 if (require.main === module) {
+  ensureWebhook();
   app.listen(PORT, () => console.log(`🚀 http://localhost:${PORT}`));
+} else if (BOT_TOKEN && process.env.NODE_ENV === 'production') {
+  ensureWebhook();
 }

@@ -6,7 +6,6 @@
   <title>Barber Bron</title>
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
   <style>
-    /* ===== TEMA O'ZGARUVCHILARI ===== */
     :root {
       --bg:        #ffffff;
       --surface:   #f4f4f5;
@@ -21,7 +20,6 @@
       --success:   #10b981;
       --radius:    12px;
     }
-
     [data-theme="dark"] {
       --bg:        #18181b;
       --surface:   #27272a;
@@ -33,10 +31,7 @@
       --accent:    #e0b53c;
       --accent-ink:#1a1200;
     }
-
-    /* ===== ASOSIY STILLAR ===== */
     * { box-sizing: border-box; margin: 0; padding: 0; }
-
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       background: var(--bg);
@@ -48,10 +43,8 @@
       transition: background .25s, color .25s;
       -webkit-tap-highlight-color: transparent;
     }
-
     h1 { font-size: 22px; margin-bottom: 4px; }
     .subtitle { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
-
     .section { margin-bottom: 20px; }
     .section-title {
       font-size: 14px;
@@ -59,7 +52,7 @@
       color: var(--text2);
       text-transform: uppercase;
       letter-spacing: .5px;
-      margin-bottom: 10px;
+      margin: 14px 0 10px;
     }
 
     /* Kartalar */
@@ -130,14 +123,10 @@
       border-radius: 8px;
       color: var(--text);
       font-size: 16px;
-      transition: border-color .2s;
     }
-    .form-group input:focus {
-      outline: none;
-      border-color: var(--accent);
-    }
+    .form-group input:focus { outline: none; border-color: var(--accent); }
 
-    /* Tugma */
+    /* Pastki tugma */
     .btn-primary {
       position: fixed;
       bottom: 0;
@@ -150,20 +139,13 @@
       font-size: 16px;
       font-weight: 600;
       cursor: pointer;
-      transition: opacity .2s;
+      transition: background .2s, opacity .2s;
     }
     .btn-primary:active { opacity: .8; }
-    .btn-primary:disabled {
-      opacity: .5;
-      cursor: not-allowed;
-    }
-    /* Barcha maydonlar to'ldirilganda yashil (success) rangga o'tadi */
-    .btn-primary.ready {
-      background: var(--success);
-      color: #ffffff;
-    }
+    .btn-primary:disabled { opacity: .5; cursor: not-allowed; }
+    .btn-primary.ready { background: var(--success); color: #ffffff; }
 
-    /* Xato xabari */
+    /* Xato, yuklanish, skeleton */
     .error {
       background: var(--danger);
       color: white;
@@ -172,8 +154,7 @@
       margin-bottom: 12px;
       font-size: 14px;
     }
-
-    /* Skeleton: ma'lumot kelguncha ko'rinadigan bo'sh kartalar */
+    .loading { text-align: center; color: var(--muted); padding: 20px; }
     @keyframes shimmer {
       0%   { background-position: -400px 0; }
       100% { background-position: 400px 0; }
@@ -186,8 +167,6 @@
     }
     .skeleton-card { height: 58px; margin-bottom: 8px; border-radius: var(--radius); }
     .skeleton-slot { height: 40px; }
-
-    /* Qayta urinish tugmasi */
     .retry-btn {
       width: 100%;
       padding: 12px;
@@ -209,109 +188,113 @@
     }
     .my-booking-title { font-weight: 600; }
     .my-booking-meta { color: var(--muted); font-size: 13px; margin-top: 2px; }
-    .cancel-btn {
-      margin-top: 10px;
-      width: 100%;
+    .my-booking-actions { display: flex; gap: 8px; margin-top: 10px; }
+    .my-booking-actions button {
+      flex: 1;
       padding: 10px;
-      background: transparent;
-      color: var(--danger);
-      border: 1px solid var(--danger);
       border-radius: 8px;
       font-size: 14px;
       cursor: pointer;
     }
-
-    /* Yuklanmoqda */
-    .loading {
-      text-align: center;
-      color: var(--muted);
-      padding: 20px;
+    .edit-btn { background: var(--surface2); color: var(--text); border: 1px solid var(--border); }
+    .cancel-btn { background: transparent; color: var(--danger); border: 1px solid var(--danger); }
+    .hint { color: var(--muted); font-size: 12px; margin-top: 6px; }
+    #edit-banner {
+      display: none;
+      background: var(--accent);
+      color: var(--accent-ink);
+      padding: 10px 12px;
+      border-radius: 8px;
+      margin-bottom: 12px;
+      font-size: 14px;
     }
+
+    /* Rejimlar: bronlar ko'rinishi yoki tahrirlash */
+    #my-section { display: none; }
+    body.view-bookings #my-section { display: block; }
+    body.view-bookings #booking-form,
+    body.view-bookings #book-btn { display: none; }
+    body.editing #my-section { display: none; }
+    body.editing #client-section { display: none; }
+    body.editing #edit-banner { display: block; }
   </style>
 </head>
 <body>
-  <h1>Barber Bron</h1>
-  <p class="subtitle">Xizmat tanlang va vaqt belgilang</p>
+  <h1 id="page-title">Barber Bron</h1>
+  <p id="page-sub" class="subtitle">Xizmat tanlang va vaqt belgilang</p>
 
+  <div id="edit-banner">✏️ Bronni tahrirlash rejimi. O'zgartirib, "Saqlash" ni bosing.</div>
   <div id="error-box"></div>
 
-  <!-- 1. XIZMAT TANLASH -->
-  <div class="section">
-    <div class="section-title">Xizmatni tanlang</div>
-    <div id="services-list">
-      <div class="skeleton skeleton-card"></div>
-      <div class="skeleton skeleton-card"></div>
-      <div class="skeleton skeleton-card"></div>
+  <div id="booking-form">
+    <div class="section">
+      <div class="section-title">Xizmatni tanlang</div>
+      <div id="services-list">
+        <div class="skeleton skeleton-card"></div>
+        <div class="skeleton skeleton-card"></div>
+        <div class="skeleton skeleton-card"></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">Ustani tanlang</div>
+      <div id="masters-list">
+        <div class="skeleton skeleton-card"></div>
+        <div class="skeleton skeleton-card"></div>
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">Sanani tanlang</div>
+      <div class="form-group">
+        <input type="date" id="date-input" />
+      </div>
+    </div>
+
+    <div class="section">
+      <div class="section-title">Vaqtni tanlang</div>
+      <div id="slots-container" class="slots-grid"></div>
+    </div>
+
+    <div class="section" id="client-section">
+      <div class="section-title">Ma'lumotlaringiz</div>
+      <div class="form-group">
+        <label>Ismingiz</label>
+        <input type="text" id="client-name" placeholder="Ali Valiyev" />
+      </div>
+      <div class="form-group">
+        <label>Telefon raqam</label>
+        <input type="tel" id="client-phone" placeholder="+998 90 123 45 67" />
+      </div>
     </div>
   </div>
 
-  <!-- 2. USTA TANLASH -->
-  <div class="section">
-    <div class="section-title">Ustani tanlang</div>
-    <div id="masters-list">
-      <div class="skeleton skeleton-card"></div>
-      <div class="skeleton skeleton-card"></div>
-    </div>
-  </div>
-
-  <!-- 3. SANA TANLASH -->
-  <div class="section">
-    <div class="section-title">Sanani tanlang</div>
-    <div class="form-group">
-      <input type="date" id="date-input" />
-    </div>
-  </div>
-
-  <!-- 4. VAQT TANLASH -->
-  <div class="section">
-    <div class="section-title">Vaqtni tanlang</div>
-    <div id="slots-container" class="slots-grid"></div>
-  </div>
-
-  <!-- 5. MIJOZ MA'LUMOTLARI -->
-  <div class="section">
-    <div class="section-title">Ma'lumotlaringiz</div>
-    <div class="form-group">
-      <label>Ismingiz</label>
-      <input type="text" id="client-name" placeholder="Ali Valiyev" />
-    </div>
-    <div class="form-group">
-      <label>Telefon raqam</label>
-      <input type="tel" id="client-phone" placeholder="+998 90 123 45 67" />
-    </div>
-  </div>
-
-  <!-- MENING BRONLARIM -->
-  <div class="section" id="my-section" style="display:none">
-    <div class="section-title">Mening bronlarim</div>
+  <div id="my-section" class="section">
     <div id="my-bookings"></div>
   </div>
 
-  <!-- BRON QILISH TUGMASI -->
   <button class="btn-primary" id="book-btn" disabled>Bron qilish</button>
 
   <script>
     const tg = window.Telegram.WebApp;
     tg.expand();
 
-    // ===== TEMA AVTOMATIK MOSLASHISH =====
+    const params = new URLSearchParams(location.search);
+    const VIEW_BOOKINGS = params.get('view') === 'bookings';
+
+    // ===== TEMA =====
     function applyTheme(mode) {
       document.documentElement.setAttribute('data-theme', mode);
     }
-
-    const system = tg.colorScheme
-      || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
-    applyTheme(system);
-
+    applyTheme(tg.colorScheme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'));
     tg.onEvent('themeChanged', () => applyTheme(tg.colorScheme));
 
-    // ===== MA'LUMOTLAR (mijoz uchun o'zgartiriladi) =====
+    // ===== MA'LUMOTLAR =====
     const SERVICES = [
       { id: 1, name: 'Soch olish', duration: '30 daqiqa', price: '50,000 so\'m' },
       { id: 2, name: 'Soqol olish', duration: '20 daqiqa', price: '30,000 so\'m' },
       { id: 3, name: 'Soch + soqol', duration: '50 daqiqa', price: '70,000 so\'m' },
     ];
-
     const MASTERS = [
       { id: 1, name: 'Usta Ali' },
       { id: 2, name: 'Usta Vali' },
@@ -322,25 +305,34 @@
     let selectedMaster = null;
     let selectedDate = null;
     let selectedTime = null;
+    let editing = null;          // tahrirlanayotgan bron
+    let currentBookings = [];
 
-    // ===== UI RENDER =====
+    function esc(v) {
+      return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    function markCard(containerId, id) {
+      document.querySelectorAll(`#${containerId} .card`).forEach(c => {
+        c.classList.toggle('selected', c.dataset.id === String(id));
+      });
+    }
+
+    // ===== XIZMAT VA USTA =====
     function renderServices() {
       const container = document.getElementById('services-list');
       container.innerHTML = SERVICES.map(s => `
         <div class="card" data-id="${s.id}">
           <div>
-            <div class="card-name">${s.name}</div>
-            <div class="card-meta">${s.duration}</div>
+            <div class="card-name">${esc(s.name)}</div>
+            <div class="card-meta">${esc(s.duration)}</div>
           </div>
-          <div class="card-price">${s.price}</div>
-        </div>
-      `).join('');
-
+          <div class="card-price">${esc(s.price)}</div>
+        </div>`).join('');
       container.querySelectorAll('.card').forEach(card => {
         card.addEventListener('click', () => {
-          container.querySelectorAll('.card').forEach(c => c.classList.remove('selected'));
-          card.classList.add('selected');
           selectedService = SERVICES.find(s => s.id === parseInt(card.dataset.id));
+          markCard('services-list', selectedService.id);
           checkForm();
         });
       });
@@ -350,46 +342,49 @@
       const container = document.getElementById('masters-list');
       container.innerHTML = MASTERS.map(m => `
         <div class="card" data-id="${m.id}">
-          <div class="card-name">${m.name}</div>
-        </div>
-      `).join('');
-
+          <div class="card-name">${esc(m.name)}</div>
+        </div>`).join('');
       container.querySelectorAll('.card').forEach(card => {
         card.addEventListener('click', () => {
-          container.querySelectorAll('.card').forEach(c => c.classList.remove('selected'));
-          card.classList.add('selected');
           selectedMaster = MASTERS.find(m => m.id === parseInt(card.dataset.id));
+          markCard('masters-list', selectedMaster.id);
+          selectedTime = null;
           if (selectedDate) loadSlots();
           checkForm();
         });
       });
     }
 
-    async function loadSlots() {
+    // ===== VAQT SLOTLARI =====
+    async function loadSlots(keepTime = false) {
       if (!selectedDate || !selectedMaster) return;
+      if (!keepTime) selectedTime = null;
 
       const container = document.getElementById('slots-container');
       container.innerHTML = Array(8).fill('<div class="skeleton skeleton-slot"></div>').join('');
 
-      // 10 soniyadan keyin javob bo'lmasa, so'rovni bekor qilamiz
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 10000);
 
       try {
-        const res = await fetch(`/api/slots/${selectedDate}/${selectedMaster.id}`, { signal: controller.signal });
+        // Muhim: serverda bron usta ISMI bilan saqlanadi, shuning uchun ism yuboriladi
+        const url = `/api/slots/${selectedDate}/${encodeURIComponent(selectedMaster.name)}`;
+        const res = await fetch(url, { signal: controller.signal });
         clearTimeout(timer);
         if (!res.ok) throw new Error('Server xatosi');
         const data = await res.json();
 
-        container.innerHTML = data.slots.map(s => `
-          <div class="slot ${s.booked ? 'booked' : ''}" data-time="${s.time}">
-            ${s.time}
-          </div>
-        `).join('');
+        // Tahrirlashda o'zining eski vaqti band emas deb ko'rsatiladi
+        const ownSlot = editing && editing.date === selectedDate && editing.master === selectedMaster.name;
+        container.innerHTML = data.slots.map(s => {
+          const booked = s.booked && !(ownSlot && s.time === editing.time);
+          const sel = !booked && s.time === selectedTime ? ' selected' : '';
+          return `<div class="slot${booked ? ' booked' : ''}${sel}" data-time="${s.time}">${s.time}</div>`;
+        }).join('');
 
         container.querySelectorAll('.slot:not(.booked)').forEach(slot => {
           slot.addEventListener('click', () => {
-            container.querySelectorAll('.slot').forEach(s => s.classList.remove('selected'));
+            container.querySelectorAll('.slot').forEach(x => x.classList.remove('selected'));
             slot.classList.add('selected');
             selectedTime = slot.dataset.time;
             checkForm();
@@ -399,35 +394,34 @@
         clearTimeout(timer);
         container.innerHTML = `
           <div class="error" style="grid-column: 1 / -1;">Vaqtlarni yuklab bo'lmadi</div>
-          <button class="retry-btn" id="retry-slots" style="grid-column: 1 / -1;">Qayta urinish</button>
-        `;
-        document.getElementById('retry-slots').addEventListener('click', loadSlots);
+          <button class="retry-btn" id="retry-slots" style="grid-column: 1 / -1;">Qayta urinish</button>`;
+        document.getElementById('retry-slots').addEventListener('click', () => loadSlots(true));
       }
+      checkForm();
     }
 
-    // ===== SANA TANLASH =====
     document.getElementById('date-input').addEventListener('change', (e) => {
-      selectedDate = e.target.value;
+      selectedDate = e.target.value || null;
+      selectedTime = null;
       if (selectedMaster) loadSlots();
       checkForm();
     });
 
-    // ===== FORMANI TEKSHIRISH =====
+    // ===== FORMA =====
     function checkForm() {
+      const btn = document.getElementById('book-btn');
       const name = document.getElementById('client-name').value.trim();
       const phone = document.getElementById('client-phone').value.trim();
-      const btn = document.getElementById('book-btn');
-
-      const ready = !!(selectedService && selectedMaster && selectedDate && selectedTime && name && phone);
-
+      const base = selectedService && selectedMaster && selectedDate && selectedTime;
+      const ready = !!(base && (editing || (name && phone)));
       btn.disabled = !ready;
       btn.classList.toggle('ready', ready);
+      btn.textContent = editing ? 'Saqlash' : 'Bron qilish';
     }
-
     document.getElementById('client-name').addEventListener('input', checkForm);
     document.getElementById('client-phone').addEventListener('input', checkForm);
 
-    // ===== BRON QILISH =====
+    // ===== BRON QILISH / TAHRIRLASH =====
     document.getElementById('book-btn').addEventListener('click', async () => {
       const btn = document.getElementById('book-btn');
       const errorBox = document.getElementById('error-box');
@@ -436,51 +430,76 @@
       btn.textContent = 'Yuborilmoqda...';
 
       try {
-        const res = await fetch('/api/booking', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            initData: tg.initData,
-            service: selectedService.name,
-            master: selectedMaster.name,
-            date: selectedDate,
-            time: selectedTime,
-            clientName: document.getElementById('client-name').value.trim(),
-            clientPhone: document.getElementById('client-phone').value.trim(),
-          })
-        });
-
-        const data = await res.json();
-
-        if (!res.ok) {
-          throw new Error(data.error || 'Xatolik yuz berdi');
+        let res;
+        if (editing) {
+          res = await fetch('/api/booking/edit', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              initData: tg.initData,
+              id: editing.id,
+              service: selectedService.name,
+              master: selectedMaster.name,
+              date: selectedDate,
+              time: selectedTime,
+            }),
+          });
+        } else {
+          res = await fetch('/api/booking', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              initData: tg.initData,
+              service: selectedService.name,
+              master: selectedMaster.name,
+              date: selectedDate,
+              time: selectedTime,
+              clientName: document.getElementById('client-name').value.trim(),
+              clientPhone: document.getElementById('client-phone').value.trim(),
+            }),
+          });
         }
 
-        tg.showPopup({
-          title: '✅ Muvaffaqiyatli!',
-          message: `Buyurtmangiz qabul qilindi!\n\n📅 ${selectedDate}\n⏰ ${selectedTime}\n💇 ${selectedService.name}\n👨‍🎨 ${selectedMaster.name}`,
-          buttons: [{ type: 'ok' }]
-        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Xatolik yuz berdi');
 
-        tg.close();
-
+        const done = editing ? 'Bron muvaffaqiyatli yangilandi!' : 'Buyurtmangiz qabul qilindi!';
+        tg.showAlert(`✅ ${done}\n\n📅 ${selectedDate}\n⏰ ${selectedTime}\n💇 ${selectedService.name}\n👨‍🎨 ${selectedMaster.name}`, () => tg.close());
       } catch (error) {
-        errorBox.innerHTML = `<div class="error">${error.message}</div>`;
-        btn.disabled = false;
-        btn.textContent = 'Bron qilish';
+        errorBox.innerHTML = `<div class="error">${esc(error.message)}</div>`;
+        checkForm();
       }
     });
 
     // ===== MENING BRONLARIM =====
-    function esc(v) {
-      return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    function setPageHeader(title, sub) {
+      document.getElementById('page-title').textContent = title;
+      document.getElementById('page-sub').textContent = sub;
     }
 
-    async function loadMyBookings() {
-      const section = document.getElementById('my-section');
-      const box = document.getElementById('my-bookings');
-      if (!tg.initData) return; // Telegram tashqarisida ishlamaydi
+    function bookingCard(b, editUsed) {
+      const people = `<div class="my-booking-meta">👤 ${esc(b.clientName)} · 📞 ${esc(b.clientPhone)}</div>`;
+      const actions = [];
+      if (b.canEdit) actions.push(`<button class="edit-btn" data-action="edit" data-id="${esc(b.id)}">Tahrirlash</button>`);
+      if (b.canDelete) actions.push(`<button class="cancel-btn" data-action="cancel" data-id="${esc(b.id)}">Bekor qilish</button>`);
+      const hint = b.own && !b.canEdit && editUsed ? '<div class="hint">Bugun tahrirlash imkoniyati ishlatilgan</div>' : '';
+      return `
+        <div class="my-booking">
+          <div class="my-booking-title">📅 ${esc(b.date)} ⏰ ${esc(b.time)}</div>
+          <div class="my-booking-meta">💇 ${esc(b.service)} · 👨‍🎨 ${esc(b.master)}</div>
+          ${people}
+          ${hint}
+          ${actions.length ? `<div class="my-booking-actions">${actions.join('')}</div>` : ''}
+        </div>`;
+    }
 
+    function bookingSection(title, list, editUsed) {
+      return `<div class="section-title">${esc(title)}</div>` + list.map(b => bookingCard(b, editUsed)).join('');
+    }
+
+    async function loadBookings() {
+      const box = document.getElementById('my-bookings');
+      box.innerHTML = '<div class="loading">Yuklanmoqda...</div>';
       try {
         const res = await fetch('/api/my-bookings', {
           method: 'POST',
@@ -490,26 +509,31 @@
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'Xatolik');
 
+        currentBookings = data.bookings;
         if (!data.bookings.length) {
-          section.style.display = 'none';
+          box.innerHTML = '<div class="loading">Hozircha bronlar yo\'q</div>';
           return;
         }
-        section.style.display = '';
 
-        box.innerHTML = data.bookings.map(b => {
-          const who = b.role !== 'client'
-            ? `<div class="my-booking-meta">👤 ${esc(b.clientName)} · 📞 ${esc(b.clientPhone)}</div>`
-            : '';
-          return `
-            <div class="my-booking">
-              <div class="my-booking-title">📅 ${esc(b.date)} ⏰ ${esc(b.time)}</div>
-              <div class="my-booking-meta">💇 ${esc(b.service)} · 👨‍🎨 ${esc(b.master)}</div>
-              ${who}
-              <button class="cancel-btn" data-id="${esc(b.id)}" data-role="${esc(b.role)}">Bekor qilish</button>
-            </div>`;
-        }).join('');
+        let html;
+        if (data.role === 'admin') {
+          const own = data.bookings.filter(b => b.own);
+          const others = data.bookings.filter(b => !b.own);
+          html = (own.length ? bookingSection('Mening bronlarim', own, data.editUsed) : '')
+               + (others.length ? bookingSection('Barcha bronlar', others, data.editUsed) : '');
+        } else {
+          const title = data.role === 'master' ? 'Menga kelgan bronlar' : 'Mening bronlarim';
+          html = bookingSection(title, data.bookings, data.editUsed);
+        }
+        box.innerHTML = html;
 
-        box.querySelectorAll('.cancel-btn').forEach(btn => {
+        box.querySelectorAll('[data-action="edit"]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const b = currentBookings.find(x => x.id === btn.dataset.id);
+            if (b) startEdit(b);
+          });
+        });
+        box.querySelectorAll('[data-action="cancel"]').forEach(btn => {
           btn.addEventListener('click', () => cancelBooking(btn.dataset.id, btn));
         });
       } catch (error) {
@@ -529,10 +553,7 @@
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Xatolik');
-          tg.showAlert('Bron bekor qilindi.');
-          loadMyBookings();
-          // Joriy tanlangan usta va sana bo'yicha vaqtlarni yangilaymiz
-          if (selectedDate && selectedMaster) loadSlots();
+          tg.showAlert('Bron bekor qilindi.', () => loadBookings());
         } catch (error) {
           tg.showAlert(error.message);
           btn.disabled = false;
@@ -540,14 +561,38 @@
       });
     }
 
-    // ===== BOSHLANG'ICH RENDER =====
+    // Bronni tahrirlash: forma shu sahifada ochiladi, eski ma'lumotlar to'ldiriladi
+    function startEdit(b) {
+      editing = { id: b.id, date: b.date, time: b.time, master: b.master, service: b.service };
+      document.body.classList.remove('view-bookings');
+      document.body.classList.add('editing');
+      setPageHeader('Bronni tahrirlash', 'Yangi xizmat, usta, sana yoki vaqtni tanlang');
+
+      selectedService = SERVICES.find(s => s.name === b.service) || null;
+      selectedMaster = MASTERS.find(m => m.name === b.master) || null;
+      if (selectedService) markCard('services-list', selectedService.id);
+      if (selectedMaster) markCard('masters-list', selectedMaster.id);
+
+      selectedDate = b.date;
+      document.getElementById('date-input').value = b.date;
+      selectedTime = b.time;
+
+      window.scrollTo(0, 0);
+      loadSlots(true);
+    }
+
+    // ===== BOSHLANG'ICH HOLAT =====
     renderServices();
     renderMasters();
-    loadMyBookings();
+    document.getElementById('date-input').min = new Date().toISOString().split('T')[0];
 
-    // Bugungi sanani minimum qilish
-    const today = new Date().toISOString().split('T')[0];
-    document.getElementById('date-input').min = today;
+    if (VIEW_BOOKINGS) {
+      document.body.classList.add('view-bookings');
+      setPageHeader('Mening bronlarim', 'Bronlaringizni ko\'ring va boshqaring');
+      loadBookings();
+    } else {
+      checkForm();
+    }
   </script>
 </body>
 </html>
