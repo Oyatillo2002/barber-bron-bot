@@ -53,6 +53,16 @@ const store = {
     mem.set(key, value);
     return true;
   },
+  async incr(key, ttl) {
+    if (redis) {
+      const n = await redis.incr(key);
+      if (n === 1) await redis.expire(key, ttl);
+      return n;
+    }
+    const n = (mem.get(key) || 0) + 1;
+    mem.set(key, n);
+    return n;
+  },
   async set(key, value, ttl) {
     if (redis) return redis.set(key, value, { ex: ttl });
     mem.set(key, value);
@@ -115,16 +125,6 @@ function maxPerDay(userId) {
   return isAdmin(userId) ? 2 : 1;
 }
 
-async function userBookingsOnDate(userId, date, excludeId) {
-  let count = 0;
-  for (const key of await store.smembers(`user:${userId}:bookings`)) {
-    if (key === excludeId) continue;
-    const b = await loadBooking(key);
-    if (b && b.date === date) count++;
-  }
-  return count;
-}
-
 // ===== INITDATA =====
 function verifyInitData(initData) {
   if (!initData) return false;
@@ -154,10 +154,37 @@ function getUser(initData) {
     const user = new URLSearchParams(initData).get('user');
     if (!user) return null;
     const u = JSON.parse(user);
-    return u && u.id ? { id: String(u.id), name: u.first_name || '' } : null;
+    return u && u.id ? { id: String(u.id), name: u.first_name || '', username: u.username || null } : null;
   } catch (e) {
     return null;
   }
+}
+
+// ===== VALIDATSIYA =====
+// O'zbekiston mobil/shahar operator kodlari (+998 dan keyin)
+const UZ_CODES = ['33','50','55','61','62','65','66','67','69','70','71','72','73','74','75','76','77','78','79','88','90','91','92','93','94','95','97','98','99'];
+
+function normalizePhone(raw) {
+  let d = String(raw || '').replace(/[\s\-()]/g, '');
+  if (d.startsWith('+')) d = d.slice(1);
+  if (/^\d{9}$/.test(d)) d = '998' + d;
+  if (!/^998\d{9}$/.test(d)) return null;
+  if (!UZ_CODES.includes(d.slice(3, 5))) return null;
+  return '+' + d;
+}
+
+function normalizeName(raw) {
+  const n = String(raw || '').trim().replace(/\s+/g, ' ');
+  return n.length >= 2 && n.length <= 60 ? n : null;
+}
+
+function validDateTime(date, time) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:00$/.test(time);
+}
+
+// Bron faqat kelajakdagi vaqt uchun (o'tgan sana/vaqt yo'q)
+function isFutureSlot(date, time) {
+  return new Date(`${date}T${time}:00${TZ}`).getTime() > Date.now();
 }
 
 // ===== TELEGRAM =====
@@ -229,6 +256,8 @@ async function visibleBookings(userId) {
       service: b.service,
       clientName: b.clientName,
       clientPhone: b.clientPhone,
+      clientUsername: b.clientUsername || null,
+      clientId: b.clientId,
       own,
       canEdit,
       canDelete,
@@ -272,16 +301,31 @@ app.post('/api/booking', async (req, res) => {
     const user = getUser(initData);
     if (!user) return res.status(403).json({ error: 'Foydalanuvchi aniqlanmadi.' });
 
+    const name = normalizeName(clientName);
+    if (!name) return res.status(400).json({ error: 'Ismingizni to\'liq kiriting (kamida 2 harf).' });
+    const phone = normalizePhone(clientPhone);
+    if (!phone) return res.status(400).json({ error: 'Telefon raqam noto\'g\'ri. Masalan: +998 90 123 45 67' });
+    if (!validDateTime(date, time) || !master || !service) {
+      return res.status(400).json({ error: 'Xizmat, usta, sana yoki vaqt noto\'g\'ri.' });
+    }
+    if (!isFutureSlot(date, time)) {
+      return res.status(400).json({ error: 'O\'tib ketgan sana yoki vaqtni bron qilib bo\'lmaydi.' });
+    }
+
     if (MASTER_IDS[master] !== undefined && String(MASTER_IDS[master]) === user.id) {
       return res.status(403).json({ error: 'Usta o\'ziga o\'zi bron qila olmaydi.' });
     }
 
-    const count = await userBookingsOnDate(user.id, date, null);
-    if (count >= maxPerDay(user.id)) {
+    // Kunlik limit: bron QILINGAN kun bo'yicha (sana tanlashdan qat'i nazar)
+    const day = todayTashkent();
+    const limitKey = `book:${user.id}:${day}`;
+    const used = Number((await store.get(limitKey)) || 0);
+    const max = maxPerDay(user.id);
+    if (used >= max) {
       return res.status(403).json({
-        error: maxPerDay(user.id) === 1
-          ? 'Bir kunda faqat bitta bron qilish mumkin. Bu sana uchun broningiz bor.'
-          : 'Bu sana uchun bron limiti (2 ta) tugagan.',
+        error: max === 1
+          ? 'Bugun siz allaqachon bron qilgansiz. Bir kunda faqat bitta bron qilish mumkin.'
+          : 'Bugun bron limiti (2 ta) tugagan.',
       });
     }
 
@@ -293,19 +337,21 @@ app.post('/api/booking', async (req, res) => {
       master,
       service,
       clientId: user.id,
-      clientName,
-      clientPhone,
+      clientUsername: user.username,
+      clientName: name,
+      clientPhone: phone,
       createdAt: Date.now(),
     };
 
     const locked = await store.setNX(key, JSON.stringify(booking), ttlUntilSlot(date, time));
     if (!locked) return res.status(409).json({ error: 'Bu vaqt allaqachon band!' });
 
+    await store.incr(limitKey, 86400 * 2);
     await store.sadd(`user:${user.id}:bookings`, key);
     await store.sadd(`master:${master}:bookings`, key);
     await store.sadd('all:bookings', key);
 
-    const msg = `🆕 Yangi buyurtma!\n\n👤 ${clientName}\n📞 ${clientPhone}\n💇 ${service}\n👨‍🎨 ${master}\n📅 ${date} ⏰ ${time}`;
+    const msg = `🆕 Yangi buyurtma!\n\n👤 ${name}${user.username ? ' (@' + user.username + ')' : ''}\n🆔 ${user.id}\n📞 ${phone}\n💇 ${service}\n👨‍🎨 ${master}\n📅 ${date} ⏰ ${time}`;
     await sendTelegram(ADMIN_CHAT_ID, msg);
     if (MASTER_IDS[master]) await sendTelegram(MASTER_IDS[master], msg);
 
@@ -402,16 +448,14 @@ app.post('/api/booking/edit', async (req, res) => {
       return res.status(403).json({ error: 'Bugun bronni faqat bir marta tahrirlash mumkin.' });
     }
 
-    if (!service || !master || !date || !time) {
+    if (!service || !master || !validDateTime(date, time)) {
       return res.status(400).json({ error: 'Ma\'lumotlar to\'liq emas.' });
+    }
+    if (!isFutureSlot(date, time)) {
+      return res.status(400).json({ error: 'O\'tib ketgan sana yoki vaqtni tanlab bo\'lmaydi.' });
     }
     if (MASTER_IDS[master] !== undefined && String(MASTER_IDS[master]) === user.id) {
       return res.status(403).json({ error: 'Usta o\'ziga o\'zi bron qila olmaydi.' });
-    }
-
-    const count = await userBookingsOnDate(user.id, date, id);
-    if (count >= maxPerDay(user.id)) {
-      return res.status(403).json({ error: 'Bu sana uchun bron limiti tugagan.' });
     }
 
     const newKey = `slot:${date}:${time}:${master}`;
@@ -419,12 +463,12 @@ app.post('/api/booking/edit', async (req, res) => {
       return res.status(409).json({ error: 'Bu vaqt allaqachon band!' });
     }
 
-    // Eskisini o'chiramiz, yangisini yozamiz; xato bo'lsa eskisini tiklaymiz
     await store.del(id);
     await store.srem(`user:${old.clientId}:bookings`, id);
     await store.srem(`master:${old.master}:bookings`, id);
     await store.srem('all:bookings', id);
 
+    // Mijoz ma'lumotlari (ism, telefon, username) o'zgarmaydi
     const updated = { ...old, id: newKey, date, time, master, service, editedAt: Date.now() };
     const ok = await store.setNX(newKey, JSON.stringify(updated), ttlUntilSlot(date, time));
     if (!ok) {
@@ -442,7 +486,8 @@ app.post('/api/booking/edit', async (req, res) => {
 
     const oldText = `${old.date} ${old.time} · ${old.service} · ${old.master}`;
     const newText = `${date} ${time} · ${service} · ${master}`;
-    const text = `✏️ Bron tahrirlandi\n\n👤 ${old.clientName}\n📞 ${old.clientPhone}\nOldin: ${oldText}\nEndi: ${newText}`;
+    const who = `${old.clientName}${old.clientUsername ? ' (@' + old.clientUsername + ')' : ''}`;
+    const text = `✏️ Bron tahrirlandi\n\n👤 ${who}\n📞 ${old.clientPhone}\nOldin: ${oldText}\nEndi: ${newText}`;
     await sendTelegram(ADMIN_CHAT_ID, text);
     if (MASTER_IDS[master]) await sendTelegram(MASTER_IDS[master], text);
     if (MASTER_IDS[old.master] && old.master !== master) await sendTelegram(MASTER_IDS[old.master], text);
@@ -479,12 +524,6 @@ app.post('/api/telegram-webhook', async (req, res) => {
     console.error('webhook:', e);
   }
   res.sendStatus(200);
-});
-
-// Vaqtinchalik: webhook holati (CRON_SECRET bilan himoyalangan)
-app.get('/api/webhook-status', async (req, res) => {
-  if (!process.env.CRON_SECRET || req.query.key !== process.env.CRON_SECRET) return res.sendStatus(404);
-  res.json((await tgCall('getWebhookInfo')).result || {});
 });
 
 // ===== KUNLIK WEBHOOK TEKSHIRUVI (Vercel Cron) =====

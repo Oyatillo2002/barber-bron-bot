@@ -367,6 +367,15 @@
     }
 
     // ===== VAQT SLOTLARI =====
+    // Toshkent vaqti bo'yicha o'tib ketgan slotlar
+    function isPastSlot(date, time) {
+      const now = new Date(Date.now() + 5 * 3600 * 1000).toISOString();
+      const today = now.slice(0, 10);
+      if (date < today) return true;
+      if (date > today) return false;
+      return time <= now.slice(11, 16);
+    }
+
     async function loadSlots(keepTime = false) {
       if (!selectedDate || !selectedMaster) return;
       if (!keepTime) selectedTime = null;
@@ -388,7 +397,8 @@
         // Tahrirlashda o'zining eski vaqti band emas deb ko'rsatiladi
         const ownSlot = editing && editing.date === selectedDate && editing.master === selectedMaster.name;
         container.innerHTML = data.slots.map(s => {
-          const booked = s.booked && !(ownSlot && s.time === editing.time);
+          const past = isPastSlot(selectedDate, s.time);
+          const booked = past || (s.booked && !(ownSlot && s.time === editing.time));
           const sel = !booked && s.time === selectedTime ? ' selected' : '';
           return `<div class="slot${booked ? ' booked' : ''}${sel}" data-time="${s.time}">${s.time}</div>`;
         }).join('');
