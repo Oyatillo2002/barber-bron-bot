@@ -497,7 +497,7 @@
         section.style.display = '';
 
         box.innerHTML = data.bookings.map(b => {
-          const who = b.role === 'master'
+          const who = b.role !== 'client'
             ? `<div class="my-booking-meta">👤 ${esc(b.clientName)} · 📞 ${esc(b.clientPhone)}</div>`
             : '';
           return `

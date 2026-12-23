@@ -123,6 +123,11 @@ function masterNameFor(userId) {
   return Object.keys(MASTER_IDS).find((name) => String(MASTER_IDS[name]) === String(userId)) || null;
 }
 
+// Admin: ADMIN_CHAT_ID (shaxsiy chatda chat ID = user ID)
+function isAdmin(userId) {
+  return !!ADMIN_CHAT_ID && String(ADMIN_CHAT_ID) === String(userId);
+}
+
 async function notify(chatId, text) {
   if (!BOT_TOKEN || !chatId) return;
   try {
@@ -185,6 +190,7 @@ app.post('/api/booking', async (req, res) => {
 
     await store.sadd(`user:${user.id}:bookings`, key);
     await store.sadd(`master:${master}:bookings`, key);
+    await store.sadd('all:bookings', key);
 
     const msg = `🆕 Yangi buyurtma!\n\n👤 ${clientName}\n📞 ${clientPhone}\n💇 ${service}\n👨‍🎨 ${master}\n📅 ${date} ⏰ ${time}`;
     await notify(ADMIN_CHAT_ID, msg);
@@ -228,16 +234,19 @@ app.post('/api/my-bookings', async (req, res) => {
           master: b.master,
           service: b.service,
           role,
-          clientName: role === 'master' ? b.clientName : undefined,
-          clientPhone: role === 'master' ? b.clientPhone : undefined,
+          clientName: role !== 'client' ? b.clientName : undefined,
+          clientPhone: role !== 'client' ? b.clientPhone : undefined,
         });
       }
     };
 
-    await collect(`user:${user.id}:bookings`, 'client');
-
-    const myMaster = masterNameFor(user.id);
-    if (myMaster) await collect(`master:${myMaster}:bookings`, 'master');
+    if (isAdmin(user.id)) {
+      await collect('all:bookings', 'admin');
+    } else {
+      await collect(`user:${user.id}:bookings`, 'client');
+      const myMaster = masterNameFor(user.id);
+      if (myMaster) await collect(`master:${myMaster}:bookings`, 'master');
+    }
 
     bookings.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
     res.json({ bookings });
@@ -265,21 +274,35 @@ app.post('/api/booking/cancel', async (req, res) => {
     if (raw === null) return res.status(404).json({ error: 'Bron topilmadi yoki allaqachon bekor qilingan.' });
     const b = JSON.parse(raw);
 
+    const admin = isAdmin(user.id);
     const isClient = String(b.clientId) === user.id;
     const isMaster = MASTER_IDS[b.master] !== undefined && String(MASTER_IDS[b.master]) === user.id;
-    if (!isClient && !isMaster) {
+    if (!admin && !isClient && !isMaster) {
       return res.status(403).json({ error: 'Bu bronni bekor qilish huquqingiz yo\'q.' });
     }
 
     await store.del(id);
     await store.srem(`user:${b.clientId}:bookings`, id);
     await store.srem(`master:${b.master}:bookings`, id);
+    await store.srem('all:bookings', id);
 
-    const who = isClient ? 'mijoz' : 'usta';
-    const info = `❌ Bron bekor qilindi (${who} tomonidan)\n\n👤 ${b.clientName}\n📞 ${b.clientPhone}\n💇 ${b.service}\n👨‍🎨 ${b.master}\n📅 ${b.date} ⏰ ${b.time}`;
-    await notify(ADMIN_CHAT_ID, info);
-    if (MASTER_IDS[b.master] && !isMaster) await notify(MASTER_IDS[b.master], info);
-    if (isMaster) await notify(b.clientId, `Afsus, ustangiz ${b.date} ${b.time} dagi bronni bekor qildi. Iltimos, boshqa vaqt tanlang.`);
+    const details = `👤 ${b.clientName}\n📞 ${b.clientPhone}\n💇 ${b.service}\n👨‍🎨 ${b.master}\n📅 ${b.date} ⏰ ${b.time}`;
+
+    if (admin) {
+      // Admin o'chirsa: faqat adminga xabar
+      await notify(ADMIN_CHAT_ID, `❌ Bron admin tomonidan bekor qilindi\n\n${details}`);
+    } else if (isMaster) {
+      // Usta o'chirsa: adminga, mijozga va o'sha ustaning o'ziga xabar
+      const text = `❌ Bron usta tomonidan bekor qilindi\n\n${details}`;
+      await notify(ADMIN_CHAT_ID, text);
+      await notify(b.clientId, `Afsus, ustangiz ${b.date} ${b.time} dagi bronni bekor qildi. Iltimos, boshqa vaqt tanlang.`);
+      await notify(user.id, text);
+    } else {
+      // Mijoz o'chirsa: adminga va usta(lar)ga xabar
+      const text = `❌ Bron mijoz tomonidan bekor qilindi\n\n${details}`;
+      await notify(ADMIN_CHAT_ID, text);
+      if (MASTER_IDS[b.master]) await notify(MASTER_IDS[b.master], text);
+    }
 
     res.json({ success: true });
   } catch (e) {
