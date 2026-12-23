@@ -209,16 +209,13 @@
       font-size: 14px;
     }
 
-    /* Xato xabari har doim bron tugmasi yonida ko'rinadi */
-    #error-box:not(:empty) {
-      position: fixed;
-      left: 16px;
-      right: 16px;
-      bottom: 72px;
-      z-index: 20;
-      box-shadow: 0 4px 16px rgba(0,0,0,.25);
-    }
-    #error-box .error { margin-bottom: 0; }
+    /* Admin: ustalarni boshqarish paneli */
+    #admin-masters { display: none; margin-top: 24px; }
+    .admin-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--border, #ddd); }
+    .admin-row small { opacity: .7; }
+    .admin-form input { width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 10px; border-radius: 8px; border: 1px solid var(--border, #ccc); font-size: 15px; }
+    .admin-form button { width: 100%; padding: 10px; border: 0; border-radius: 8px; background: var(--success, #10b981); color: #fff; font-size: 15px; }
+    .admin-remove { padding: 6px 10px; border: 0; border-radius: 6px; background: #dc2626; color: #fff; }
 
     /* Rejimlar: bronlar ko'rinishi yoki tahrirlash */
     #my-section { display: none; }
@@ -235,7 +232,6 @@
   <p id="page-sub" class="subtitle">Xizmat tanlang va vaqt belgilang</p>
 
   <div id="edit-banner">✏️ Bronni tahrirlash rejimi. O'zgartirib, "Saqlash" ni bosing.</div>
-  <div id="error-box"></div>
 
   <div id="booking-form">
     <div class="section">
@@ -282,6 +278,15 @@
 
   <div id="my-section" class="section">
     <div id="my-bookings"></div>
+    <div id="admin-masters">
+      <div class="section-title">Ustalarni boshqarish</div>
+      <div id="admin-masters-list"></div>
+      <div class="admin-form">
+        <input id="new-master-name" type="text" placeholder="Usta ismi (faqat harflar, 5-40 belgi)" maxlength="40">
+        <input id="new-master-tgid" type="text" inputmode="numeric" placeholder="Usta Telegram ID (raqamlar)" maxlength="15">
+        <button id="add-master-btn" type="button">Usta qo'shish</button>
+      </div>
+    </div>
   </div>
 
   <button class="btn-primary" id="book-btn" disabled>Bron qilish</button>
@@ -306,10 +311,16 @@
       { id: 2, name: 'Soqol olish', duration: '20 daqiqa', price: '30,000 so\'m' },
       { id: 3, name: 'Soch + soqol', duration: '50 daqiqa', price: '70,000 so\'m' },
     ];
-    const MASTERS = [
-      { id: 1, name: 'Usta Ali' },
-      { id: 2, name: 'Usta Vali' },
-    ];
+    let MASTERS = [];   // serverdan yuklanadi (GET /api/masters)
+
+    // Xabar: faqat Telegram oynasida chiqadi
+    function showMsg(text, cb) {
+      try {
+        if (tg && tg.showAlert) return tg.showAlert(text, cb);
+      } catch (e) { /* pastdagi fallback */ }
+      alert(text);
+      if (cb) cb();
+    }
 
     // ===== HOLAT =====
     let selectedService = null;
@@ -445,8 +456,6 @@
     // ===== BRON QILISH / TAHRIRLASH =====
     document.getElementById('book-btn').addEventListener('click', async () => {
       const btn = document.getElementById('book-btn');
-      const errorBox = document.getElementById('error-box');
-      errorBox.innerHTML = '';
       btn.disabled = true;
       btn.textContent = 'Yuborilmoqda...';
 
@@ -485,10 +494,9 @@
         if (!res.ok) throw new Error(data.error || 'Xatolik yuz berdi');
 
         const done = editing ? 'Bron muvaffaqiyatli yangilandi!' : 'Buyurtmangiz qabul qilindi!';
-        tg.showAlert(`✅ ${done}\n\n📅 ${selectedDate}\n⏰ ${selectedTime}\n💇 ${selectedService.name}\n👨‍🎨 ${selectedMaster.name}`, () => tg.close());
+        showMsg(`✅ ${done}\n\n📅 ${selectedDate}\n⏰ ${selectedTime}\n💇 ${selectedService.name}\n👨‍🎨 ${selectedMaster.name}`, () => tg.close());
       } catch (error) {
-        errorBox.innerHTML = `<div class="error">${esc(error.message)}</div>`;
-        tg.showAlert(error.message);
+        showMsg(error.message);
         checkForm();
       }
     });
@@ -575,9 +583,9 @@
           });
           const data = await res.json();
           if (!res.ok) throw new Error(data.error || 'Xatolik');
-          tg.showAlert('Bron bekor qilindi.', () => loadBookings());
+          showMsg('Bron bekor qilindi.', () => loadBookings());
         } catch (error) {
-          tg.showAlert(error.message);
+          showMsg(error.message);
           btn.disabled = false;
         }
       });
@@ -603,15 +611,105 @@
       loadSlots(true);
     }
 
+    // ===== USTALAR (serverdan) =====
+    async function loadMasters() {
+      try {
+        const res = await fetch('/api/masters');
+        const data = await res.json();
+        MASTERS = (data.masters || []).map((name, i) => ({ id: i + 1, name }));
+        renderMasters();
+        if (selectedDate) checkForm();
+      } catch (e) {
+        showMsg('Ustalar ro\'yxatini yuklab bo\'lmadi. Qayta urinib ko\'ring.');
+      }
+    }
+
+    // ===== ADMIN: USTALARNI BOSHQARISH =====
+    const NAME_RE = /^[\p{L} ]{5,40}$/u;
+    const TGID_RE = /^\d{5,15}$/;
+
+    async function postAdmin(path, body) {
+      const res = await fetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ initData: tg.initData, ...body }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Xatolik yuz berdi');
+      return data;
+    }
+
+    // Faqat admin uchun panel ko'rinadi (server 403 qaytarsa, yashirin qoladi)
+    async function loadAdminMasters() {
+      try {
+        const data = await postAdmin('/api/admin/masters', {});
+        document.getElementById('admin-masters').style.display = 'block';
+        renderAdminMasters(data.masters);
+      } catch (e) {
+        document.getElementById('admin-masters').style.display = 'none';
+      }
+    }
+
+    function renderAdminMasters(list) {
+      const box = document.getElementById('admin-masters-list');
+      box.innerHTML = list.map(m => `
+        <div class="admin-row">
+          <div>${esc(m.name)}<br><small>ID: ${esc(m.telegramId)}</small></div>
+          <button class="admin-remove" data-name="${esc(m.name)}">O'chirish</button>
+        </div>`).join('') || '<div class="loading">Ustalar yo\'q</div>';
+      box.querySelectorAll('.admin-remove').forEach(btn => {
+        btn.addEventListener('click', () => removeMaster(btn.dataset.name));
+      });
+    }
+
+    function removeMaster(name) {
+      tg.showConfirm(`"${name}" ustani o'chirasizmi?`, async (ok) => {
+        if (!ok) return;
+        try {
+          await postAdmin('/api/admin/masters/remove', { name });
+          showMsg(`"${name}" o'chirildi.`);
+          await refreshMasters();
+        } catch (e) {
+          showMsg(e.message);
+        }
+      });
+    }
+
+    async function refreshMasters() {
+      await loadMasters();
+      await loadAdminMasters();
+    }
+
+    document.getElementById('add-master-btn').addEventListener('click', async () => {
+      const name = document.getElementById('new-master-name').value.trim().replace(/\s+/g, ' ');
+      const telegramId = document.getElementById('new-master-tgid').value.trim();
+      if (!NAME_RE.test(name)) return showMsg('Usta ismi faqat harflardan iborat bo\'lishi va 5 tadan 40 tagacha belgi bo\'lishi kerak.');
+      if (!TGID_RE.test(telegramId)) return showMsg('Telegram ID faqat raqamlardan iborat bo\'lishi kerak.');
+      const btn = document.getElementById('add-master-btn');
+      btn.disabled = true;
+      try {
+        await postAdmin('/api/admin/masters/add', { name, telegramId });
+        document.getElementById('new-master-name').value = '';
+        document.getElementById('new-master-tgid').value = '';
+        showMsg(`"${name}" usta sifatida qo'shildi.`);
+        await refreshMasters();
+      } catch (e) {
+        showMsg(e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     // ===== BOSHLANG'ICH HOLAT =====
     renderServices();
-    renderMasters();
+    loadMasters();
     document.getElementById('date-input').min = new Date().toISOString().split('T')[0];
 
     if (VIEW_BOOKINGS) {
       document.body.classList.add('view-bookings');
       setPageHeader('Mening bronlarim', 'Bronlaringizni ko\'ring va boshqaring');
       loadBookings();
+      loadAdminMasters();
     } else {
       checkForm();
     }

@@ -30,6 +30,7 @@ const WEBHOOK_SECRET = BOT_TOKEN
 let redis = null;
 const mem = new Map();
 const memSets = new Map();
+const memHash = new Map();
 
 if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
   const { Redis } = require('@upstash/redis');
@@ -62,6 +63,15 @@ const store = {
     const n = (mem.get(key) || 0) + 1;
     mem.set(key, n);
     return n;
+  },
+  async hset(key, field, value) {
+    if (redis) return redis.hset(key, { [field]: value });
+    if (!memHash.has(key)) memHash.set(key, new Map());
+    memHash.get(key).set(field, value);
+  },
+  async hgetall(key) {
+    if (redis) return (await redis.hgetall(key)) || {};
+    return Object.fromEntries(memHash.get(key) || []);
   },
   async set(key, value, ttl) {
     if (redis) return redis.set(key, value, { ex: ttl });
@@ -116,8 +126,25 @@ function isAdmin(userId) {
   return !!ADMIN_CHAT_ID && String(ADMIN_CHAT_ID) === String(userId);
 }
 
-function masterNameFor(userId) {
-  return Object.keys(MASTER_IDS).find((name) => String(MASTER_IDS[name]) === String(userId)) || null;
+// Ustalar: env (MASTER_IDS) + admin qo'shgan ustalar (Redis). Bo'sh qiymat = o'chirilgan.
+async function getMasters() {
+  const merged = { ...MASTER_IDS, ...(await store.hgetall('masters')) };
+  const out = {};
+  for (const [name, id] of Object.entries(merged)) {
+    if (id) out[name] = String(id);
+  }
+  return out;
+}
+
+async function masterNameFor(userId) {
+  const masters = await getMasters();
+  return Object.keys(masters).find((name) => masters[name] === String(userId)) || null;
+}
+
+// Ism: faqat harflar va bo'shliq, 5 tadan 40 tagacha
+function normalizeMasterName(raw) {
+  const n = String(raw || '').trim().replace(/\s+/g, ' ');
+  return /^[\p{L} ]{5,40}$/u.test(n) ? n : null;
 }
 
 // Kunlik limit: admin 2 ta, oddiy foydalanuvchi 1 ta
@@ -222,7 +249,7 @@ async function ensureWebhook() {
 // Foydalanuvchi ko'ra oladigan bronlar: admin hammasini, usta o'ziga tegishlilarini, mijoz o'zinikini
 async function visibleBookings(userId) {
   const admin = isAdmin(userId);
-  const myMaster = masterNameFor(userId);
+  const myMaster = await masterNameFor(userId);
   let keys;
   if (admin) {
     keys = await store.smembers('all:bookings');
@@ -293,6 +320,7 @@ app.get('/api/slots/:date/:master', async (req, res) => {
 
 app.post('/api/booking', async (req, res) => {
   try {
+    const M = await getMasters();
     const { initData, service, master, date, time, clientName, clientPhone } = req.body;
 
     if (!verifyInitData(initData)) {
@@ -312,7 +340,7 @@ app.post('/api/booking', async (req, res) => {
       return res.status(400).json({ error: 'O\'tib ketgan sana yoki vaqtni bron qilib bo\'lmaydi.' });
     }
 
-    if (MASTER_IDS[master] !== undefined && String(MASTER_IDS[master]) === user.id) {
+    if (M[master] !== undefined && String(M[master]) === user.id) {
       return res.status(403).json({ error: 'Usta o\'ziga o\'zi bron qila olmaydi.' });
     }
 
@@ -353,7 +381,7 @@ app.post('/api/booking', async (req, res) => {
 
     const msg = `🆕 Yangi buyurtma!\n\n👤 ${name}${user.username ? ' (@' + user.username + ')' : ''}\n🆔 ${user.id}\n📞 ${phone}\n💇 ${service}\n👨‍🎨 ${master}\n📅 ${date} ⏰ ${time}`;
     await sendTelegram(ADMIN_CHAT_ID, msg);
-    if (MASTER_IDS[master]) await sendTelegram(MASTER_IDS[master], msg);
+    if (M[master]) await sendTelegram(M[master], msg);
 
     res.json({ success: true });
   } catch (e) {
@@ -380,6 +408,7 @@ app.post('/api/my-bookings', async (req, res) => {
 
 app.post('/api/booking/cancel', async (req, res) => {
   try {
+    const M = await getMasters();
     const { initData, id } = req.body;
     if (!verifyInitData(initData)) {
       return res.status(403).json({ error: 'InitData tekshiruvi o\'tmadi.' });
@@ -392,7 +421,7 @@ app.post('/api/booking/cancel', async (req, res) => {
 
     const admin = isAdmin(user.id);
     const own = String(b.clientId) === user.id;
-    const isMaster = MASTER_IDS[b.master] !== undefined && String(MASTER_IDS[b.master]) === user.id;
+    const isMaster = M[b.master] !== undefined && String(M[b.master]) === user.id;
     if (!admin && !own && !isMaster) {
       return res.status(403).json({ error: 'Bu bronni bekor qilish huquqingiz yo\'q.' });
     }
@@ -414,7 +443,7 @@ app.post('/api/booking/cancel', async (req, res) => {
     } else {
       const text = `❌ Bron mijoz tomonidan bekor qilindi\n\n${details}`;
       await sendTelegram(ADMIN_CHAT_ID, text);
-      if (MASTER_IDS[b.master]) await sendTelegram(MASTER_IDS[b.master], text);
+      if (M[b.master]) await sendTelegram(M[b.master], text);
     }
 
     res.json({ success: true });
@@ -427,6 +456,7 @@ app.post('/api/booking/cancel', async (req, res) => {
 // Bronni tahrirlash: faqat o'z bronini, kuniga bir marta
 app.post('/api/booking/edit', async (req, res) => {
   try {
+    const M = await getMasters();
     const { initData, id, service, master, date, time } = req.body;
     if (!verifyInitData(initData)) {
       return res.status(403).json({ error: 'InitData tekshiruvi o\'tmadi.' });
@@ -454,7 +484,7 @@ app.post('/api/booking/edit', async (req, res) => {
     if (!isFutureSlot(date, time)) {
       return res.status(400).json({ error: 'O\'tib ketgan sana yoki vaqtni tanlab bo\'lmaydi.' });
     }
-    if (MASTER_IDS[master] !== undefined && String(MASTER_IDS[master]) === user.id) {
+    if (M[master] !== undefined && String(M[master]) === user.id) {
       return res.status(403).json({ error: 'Usta o\'ziga o\'zi bron qila olmaydi.' });
     }
 
@@ -489,13 +519,81 @@ app.post('/api/booking/edit', async (req, res) => {
     const who = `${old.clientName}${old.clientUsername ? ' (@' + old.clientUsername + ')' : ''}`;
     const text = `✏️ Bron tahrirlandi\n\n👤 ${who}\n📞 ${old.clientPhone}\nOldin: ${oldText}\nEndi: ${newText}`;
     await sendTelegram(ADMIN_CHAT_ID, text);
-    if (MASTER_IDS[master]) await sendTelegram(MASTER_IDS[master], text);
-    if (MASTER_IDS[old.master] && old.master !== master) await sendTelegram(MASTER_IDS[old.master], text);
+    if (M[master]) await sendTelegram(M[master], text);
+    if (M[old.master] && old.master !== master) await sendTelegram(M[old.master], text);
     await sendTelegram(user.id, `✏️ Bron yangilandi: ${newText}`);
 
     res.json({ success: true });
   } catch (e) {
     console.error('edit:', e);
+    res.status(500).json({ error: 'Server xatosi: ' + e.message });
+  }
+});
+
+// ===== ADMIN: USTALARNI BOSHQARISH =====
+async function requireAdmin(req, res) {
+  const { initData } = req.body || {};
+  if (!verifyInitData(initData)) {
+    res.status(403).json({ error: 'InitData tekshiruvi o\'tmadi.' });
+    return null;
+  }
+  const user = getUser(initData);
+  if (!user || !isAdmin(user.id)) {
+    res.status(403).json({ error: 'Bu amal faqat admin uchun.' });
+    return null;
+  }
+  return user;
+}
+
+// Ochiq ro'yxat: faqat ismlar (ID lar ko'rsatilmaydi)
+app.get('/api/masters', async (req, res) => {
+  try {
+    res.json({ masters: Object.keys(await getMasters()) });
+  } catch (e) {
+    res.status(500).json({ error: 'Ustalarni yuklashda xato' });
+  }
+});
+
+app.post('/api/admin/masters', async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const masters = await getMasters();
+    res.json({ masters: Object.keys(masters).map(name => ({ name, telegramId: masters[name] })) });
+  } catch (e) {
+    res.status(500).json({ error: 'Server xatosi: ' + e.message });
+  }
+});
+
+app.post('/api/admin/masters/add', async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const name = normalizeMasterName(req.body.name);
+    if (!name) return res.status(400).json({ error: 'Usta ismi faqat harflardan iborat bo\'lishi va 5 tadan 40 tagacha belgi bo\'lishi kerak.' });
+    const tgId = String(req.body.telegramId || '').trim();
+    if (!/^\d{5,15}$/.test(tgId)) return res.status(400).json({ error: 'Telegram ID faqat raqamlardan iborat bo\'lishi kerak.' });
+
+    const masters = await getMasters();
+    if (masters[name]) return res.status(409).json({ error: 'Bu ism bilan usta allaqachon mavjud.' });
+    if (Object.values(masters).includes(tgId)) return res.status(409).json({ error: 'Bu Telegram ID boshqa ustaga biriktirilgan.' });
+
+    await store.hset('masters', name, tgId);
+    await sendTelegram(tgId, `Siz "${name}" sifatida botga usta qilib qo'shildingiz. Botda /start yozing.`);
+    res.json({ success: true });
+  } catch (e) {
+    res.status(500).json({ error: 'Server xatosi: ' + e.message });
+  }
+});
+
+app.post('/api/admin/masters/remove', async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const name = String(req.body.name || '');
+    const masters = await getMasters();
+    if (!masters[name]) return res.status(404).json({ error: 'Usta topilmadi.' });
+    // Bo'sh qiymat bilan belgilaymiz (env dagi usta qaytib qo'shilmasligi uchun)
+    await store.hset('masters', name, '');
+    res.json({ success: true });
+  } catch (e) {
     res.status(500).json({ error: 'Server xatosi: ' + e.message });
   }
 });
