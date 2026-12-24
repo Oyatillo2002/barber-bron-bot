@@ -659,7 +659,17 @@
         const res = await fetch('/api/masters');
         const data = await res.json();
         MASTERS = (data.masters || []).map((name, i) => ({ id: i + 1, name }));
+        // ID lar indeks bo'yicha beriladi: ro'yxat o'zgarganda tanlangan ustani nom bo'yicha qayta topamiz
+        const keepMaster = selectedMaster && selectedMaster.name;
+        selectedMaster = MASTERS.find(m => m.name === keepMaster) || null;
         renderMasters();
+        if (selectedMaster) {
+          markCard('masters-list', selectedMaster.id);
+        } else if (keepMaster) {
+          // Tanlangan usta o'chirilgan: vaqtlarni tozalaymiz
+          selectedTime = null;
+          document.getElementById('slots-container').innerHTML = '';
+        }
         if (selectedDate) checkForm();
       } catch (e) {
         showMsg('Ustalar ro\'yxatini yuklab bo\'lmadi. Qayta urinib ko\'ring.');
