@@ -64,6 +64,12 @@ const store = {
     mem.set(key, n);
     return n;
   },
+  async decr(key) {
+    if (redis) return redis.decr(key);
+    const n = (mem.get(key) || 0) - 1;
+    mem.set(key, n);
+    return n;
+  },
   async hset(key, field, value) {
     if (redis) return redis.hset(key, { [field]: value });
     if (!memHash.has(key)) memHash.set(key, new Map());
@@ -153,6 +159,7 @@ function maxPerDay(userId) {
 }
 
 // ===== INITDATA =====
+const INITDATA_MAX_AGE = 24 * 60 * 60; // soniyada
 function verifyInitData(initData) {
   if (!initData) return false;
   if (process.env.SKIP_INITDATA === 'true' && process.env.NODE_ENV !== 'production') {
@@ -169,7 +176,10 @@ function verifyInitData(initData) {
       .join('\n');
     const secret = CryptoJS.HmacSHA256(BOT_TOKEN, 'WebAppData');
     const computedHash = CryptoJS.HmacSHA256(dataCheckString, secret).toString();
-    return computedHash === hash;
+    if (computedHash !== hash) return false;
+    // Eskirgan initData qabul qilinmaydi (qayta ishlatishdan himoya)
+    const age = Math.floor(Date.now() / 1000) - Number(params.get('auth_date'));
+    return Number.isFinite(age) && age <= INITDATA_MAX_AGE;
   } catch (e) {
     console.error('verifyInitData error:', e);
     return false;
@@ -203,6 +213,19 @@ function normalizePhone(raw) {
 function normalizeName(raw) {
   const n = String(raw || '').trim().replace(/\s+/g, ' ');
   return n.length >= 2 && n.length <= 60 ? n : null;
+}
+
+// public/index.html dagi xizmatlar bilan bir xil bo'lishi kerak
+const SERVICES = ['Soch olish', 'Soqol olish', 'Soch + soqol'];
+// Ish vaqti: 09:00 dan 19:00 gacha
+const WORK_HOURS = Array.from({ length: 11 }, (_, i) => `${String(i + 9).padStart(2, '0')}:00`);
+
+// Xizmat, usta va soat ro'yxatda borligini tekshiradi; xato bo'lsa matn qaytaradi
+function choiceError(masters, service, master, time) {
+  if (!SERVICES.includes(service)) return 'Bunday xizmat yo\'q.';
+  if (typeof master !== 'string' || !Object.hasOwn(masters, master)) return 'Bunday usta yo\'q.';
+  if (!WORK_HOURS.includes(time)) return 'Ish vaqti 09:00 dan 19:00 gacha.';
+  return null;
 }
 
 function validDateTime(date, time) {
@@ -306,8 +329,7 @@ app.get('/api/slots/:date/:master', async (req, res) => {
   try {
     const { date, master } = req.params;
     const slots = [];
-    for (let h = 9; h < 20; h++) {
-      const time = `${String(h).padStart(2, '0')}:00`;
+    for (const time of WORK_HOURS) {
       const booked = (await store.get(`slot:${date}:${time}:${master}`)) !== null;
       slots.push({ time, booked });
     }
@@ -336,6 +358,8 @@ app.post('/api/booking', async (req, res) => {
     if (!validDateTime(date, time) || !master || !service) {
       return res.status(400).json({ error: 'Xizmat, usta, sana yoki vaqt noto\'g\'ri.' });
     }
+    const invalid = choiceError(M, service, master, time);
+    if (invalid) return res.status(400).json({ error: invalid });
     if (!isFutureSlot(date, time)) {
       return res.status(400).json({ error: 'O\'tib ketgan sana yoki vaqtni bron qilib bo\'lmaydi.' });
     }
@@ -347,9 +371,10 @@ app.post('/api/booking', async (req, res) => {
     // Kunlik limit: bron QILINGAN kun bo'yicha (sana tanlashdan qat'i nazar)
     const day = todayTashkent();
     const limitKey = `book:${user.id}:${day}`;
-    const used = Number((await store.get(limitKey)) || 0);
     const max = maxPerDay(user.id);
-    if (used >= max) {
+    // Avval hisoblagich oshiriladi (atomar), shunda parallel so'rovlar limitdan o'tolmaydi
+    if ((await store.incr(limitKey, 86400 * 2)) > max) {
+      await store.decr(limitKey);
       return res.status(403).json({
         error: max === 1
           ? 'Bugun siz allaqachon bron qilgansiz. Bir kunda faqat bitta bron qilish mumkin.'
@@ -372,9 +397,11 @@ app.post('/api/booking', async (req, res) => {
     };
 
     const locked = await store.setNX(key, JSON.stringify(booking), ttlUntilSlot(date, time));
-    if (!locked) return res.status(409).json({ error: 'Bu vaqt allaqachon band!' });
+    if (!locked) {
+      await store.decr(limitKey);
+      return res.status(409).json({ error: 'Bu vaqt allaqachon band!' });
+    }
 
-    await store.incr(limitKey, 86400 * 2);
     await store.sadd(`user:${user.id}:bookings`, key);
     await store.sadd(`master:${master}:bookings`, key);
     await store.sadd('all:bookings', key);
@@ -481,6 +508,8 @@ app.post('/api/booking/edit', async (req, res) => {
     if (!service || !master || !validDateTime(date, time)) {
       return res.status(400).json({ error: 'Ma\'lumotlar to\'liq emas.' });
     }
+    const invalid = choiceError(M, service, master, time);
+    if (invalid) return res.status(400).json({ error: invalid });
     if (!isFutureSlot(date, time)) {
       return res.status(400).json({ error: 'O\'tib ketgan sana yoki vaqtni tanlab bo\'lmaydi.' });
     }
@@ -491,6 +520,11 @@ app.post('/api/booking/edit', async (req, res) => {
     const newKey = `slot:${date}:${time}:${master}`;
     if (newKey !== id && (await store.get(newKey)) !== null) {
       return res.status(409).json({ error: 'Bu vaqt allaqachon band!' });
+    }
+
+    // Tahrirlash huquqi atomar band qilinadi: parallel so'rovlar ikkita bron yaratolmaydi
+    if (!(await store.setNX(editKey, '1', 86400))) {
+      return res.status(403).json({ error: 'Bugun bronni faqat bir marta tahrirlash mumkin.' });
     }
 
     await store.del(id);
@@ -506,13 +540,13 @@ app.post('/api/booking/edit', async (req, res) => {
       await store.sadd(`user:${old.clientId}:bookings`, id);
       await store.sadd(`master:${old.master}:bookings`, id);
       await store.sadd('all:bookings', id);
+      await store.del(editKey);
       return res.status(409).json({ error: 'Bu vaqt allaqachon band!' });
     }
 
     await store.sadd(`user:${old.clientId}:bookings`, newKey);
     await store.sadd(`master:${master}:bookings`, newKey);
     await store.sadd('all:bookings', newKey);
-    await store.set(editKey, '1', 86400);
 
     const oldText = `${old.date} ${old.time} · ${old.service} · ${old.master}`;
     const newText = `${date} ${time} · ${service} · ${master}`;
