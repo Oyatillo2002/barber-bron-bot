@@ -639,6 +639,16 @@ app.post('/api/admin/masters/remove', async (req, res) => {
     const name = String(req.body.name || '');
     const masters = await getMasters();
     if (!masters[name]) return res.status(404).json({ error: 'Usta topilmadi.' });
+    // Kelajakdagi bronlari bor usta o'chirilmaydi: aks holda mijozlar bundan xabarsiz qoladi
+    const now = Date.now();
+    let upcoming = 0;
+    for (const key of await store.smembers(`master:${name}:bookings`)) {
+      const b = await loadBooking(key);
+      if (b && slotEnd(b.date, b.time) >= now) upcoming++;
+    }
+    if (upcoming > 0) {
+      return res.status(409).json({ error: `Bu ustada ${upcoming} ta kelajakdagi bron bor. Avval ularni bekor qiling.` });
+    }
     // Bo'sh qiymat bilan belgilaymiz (env dagi usta qaytib qo'shilmasligi uchun)
     await store.hset('masters', name, '');
     res.json({ success: true });
