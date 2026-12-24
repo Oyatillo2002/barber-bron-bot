@@ -43,7 +43,7 @@ Telegram bot va mini app orqali soch olish/soqol olish xizmatiga onlayn bron qil
 
 ## Kunlik zaxira
 
-- Har kuni 08:00 (Toshkent) barcha bronlar, ustalar, xizmatlar va "kelmadi" hisoblari shifrlanib, private Telegram kanaliga yuboriladi.
+- Har kuni 21:00 (Toshkent) barcha bronlar, ustalar, xizmatlar va "kelmadi" hisoblari shifrlanib, private Telegram kanaliga yuboriladi.
 - Sozlash: kanal yarating, botni admin qiling, kanal ID sini `BACKUP_CHAT_ID` ga, uzun tasodifiy kalitni `BACKUP_KEY` ga yozing. Kalitni yo'qotmang: u bo'lmasa zaxirani ochib bo'lmaydi.
 - Ochish: `BACKUP_KEY=... node scripts/decrypt-backup.js backup-2026-12-25.enc.txt > backup.json`
 - Cheklov: "kelmadi" hisobi faqat hozirgi bronlari bor mijozlar uchun saqlanadi.

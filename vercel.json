@@ -31,7 +31,7 @@
     },
     {
       "path": "/api/cron/backup",
-      "schedule": "0 3 * * *"
+      "schedule": "0 16 * * *"
     }
   ]
 }

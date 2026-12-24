@@ -1064,7 +1064,7 @@ app.get('/api/cron/daily-reminders', async (req, res) => {
   }
 });
 
-// ===== KUNLIK ZAXIRA (Vercel Cron: 08:00 Toshkent) =====
+// ===== KUNLIK ZAXIRA (Vercel Cron: 21:00 Toshkent) =====
 // Barcha bronlar, ustalar, xizmatlar va "kelmadi" hisoblari shifrlanib, private kanalga yuboriladi
 app.get('/api/cron/backup', async (req, res) => {
   if (!process.env.CRON_SECRET || req.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
