@@ -4,6 +4,8 @@ const CryptoJS = require('crypto-js');
 const crypto = require('crypto');
 const path = require('path');
 
+const { encryptBackup } = require('./lib/backup');
+
 const app = express();
 app.use(express.json());
 
@@ -1058,6 +1060,56 @@ app.get('/api/cron/daily-reminders', async (req, res) => {
     res.json({ ok: true, date: today, bookings: todays.length, clients: byClient.size });
   } catch (e) {
     console.error('daily-reminders:', e);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ===== KUNLIK ZAXIRA (Vercel Cron: 08:00 Toshkent) =====
+// Barcha bronlar, ustalar, xizmatlar va "kelmadi" hisoblari shifrlanib, private kanalga yuboriladi
+app.get('/api/cron/backup', async (req, res) => {
+  if (!process.env.CRON_SECRET || req.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
+    return res.sendStatus(401);
+  }
+  const chatId = process.env.BACKUP_CHAT_ID;
+  const key = process.env.BACKUP_KEY;
+  if (!BOT_TOKEN || !chatId || !key) {
+    return res.json({ ok: false, skipped: 'BACKUP_CHAT_ID yoki BACKUP_KEY sozlanmagan' });
+  }
+  try {
+    const bookings = [];
+    for (const k of await store.smembers('all:bookings')) {
+      const b = await loadBooking(k);
+      if (b) bookings.push(b);
+    }
+    const noShows = {};
+    for (const b of bookings) {
+      if (noShows[b.clientId] !== undefined) continue;
+      const n = Number(await store.get(`noshow:${b.clientId}`)) || 0;
+      if (n) noShows[b.clientId] = n;
+    }
+    const day = new Date(Date.now() + 5 * 3600 * 1000).toISOString().slice(0, 10);
+    const payload = {
+      version: 1,
+      createdAt: new Date().toISOString(),
+      masters: await store.hgetall('masters'),
+      services: await store.hgetall('services'),
+      bookings,
+      noShows,
+    };
+    const encrypted = encryptBackup(payload, key);
+
+    const form = new FormData();
+    form.append('chat_id', chatId);
+    form.append('caption', `Zaxira ${day}: ${bookings.length} ta bron`);
+    form.append('document', new Blob([encrypted], { type: 'text/plain' }), `backup-${day}.enc.txt`);
+    const r = await fetch(`https://api.telegram.org/bot${BOT_TOKEN}/sendDocument`, { method: 'POST', body: form });
+    const data = await r.json();
+    if (!data.ok) throw new Error(data.description || 'Telegram xatosi');
+
+    res.json({ ok: true, date: day, bookings: bookings.length });
+  } catch (e) {
+    console.error('backup:', e);
+    await sendTelegram(ADMIN_CHAT_ID, `⚠️ Kunlik zaxira bajarilmadi: ${e.message}`);
     res.status(500).json({ error: e.message });
   }
 });
