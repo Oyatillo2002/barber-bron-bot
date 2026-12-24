@@ -215,7 +215,11 @@
     }
 
     /* Admin: ustalarni boshqarish paneli */
-    #admin-masters { display: none; margin-top: 24px; }
+    #admin-masters, #admin-services { display: none; margin-top: 24px; }
+    .admin-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .admin-edit { padding: 6px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface2); color: var(--text); }
+    .admin-form .secondary-btn { margin-top: 8px; background: var(--surface2); color: var(--text); }
+    .admin-form .secondary-btn[hidden] { display: none; }
     .admin-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 0; border-bottom: 1px solid var(--border, #ddd); }
     .admin-row small { opacity: .7; }
     .admin-form input { width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 10px; border-radius: 8px; border: 1px solid var(--border, #ccc); font-size: 15px; }
@@ -287,6 +291,17 @@
 
   <div id="my-section" class="section">
     <div id="my-bookings"></div>
+    <div id="admin-services">
+      <div class="section-title">Xizmatlarni boshqarish</div>
+      <div id="admin-services-list"></div>
+      <div class="admin-form">
+        <input id="service-name" type="text" placeholder="Xizmat nomi" maxlength="40">
+        <input id="service-price" type="number" inputmode="numeric" placeholder="Narxi (so'm)">
+        <input id="service-duration" type="number" inputmode="numeric" placeholder="Davomiyligi (daqiqa)">
+        <button id="save-service-btn" type="button">Xizmat qo'shish</button>
+        <button id="cancel-service-btn" type="button" class="secondary-btn" hidden>Bekor qilish</button>
+      </div>
+    </div>
     <div id="admin-masters">
       <div class="section-title">Ustalarni boshqarish</div>
       <div id="admin-masters-list"></div>
@@ -315,11 +330,7 @@
     tg.onEvent('themeChanged', () => applyTheme(tg.colorScheme));
 
     // ===== MA'LUMOTLAR =====
-    const SERVICES = [
-      { id: 1, name: 'Soch olish', duration: '30 daqiqa', price: '50,000 so\'m' },
-      { id: 2, name: 'Soqol olish', duration: '20 daqiqa', price: '30,000 so\'m' },
-      { id: 3, name: 'Soch + soqol', duration: '50 daqiqa', price: '70,000 so\'m' },
-    ];
+    let SERVICES = [];  // serverdan yuklanadi (GET /api/services)
     let MASTERS = [];   // serverdan yuklanadi (GET /api/masters)
 
     // Xabar: faqat Telegram oynasida chiqadi
@@ -350,19 +361,40 @@
     }
 
     // ===== XIZMAT VA USTA =====
+    function formatPrice(price) {
+      return `${Number(price).toLocaleString('en-US')} so'm`;
+    }
+
+    async function loadServices() {
+      try {
+        const res = await fetch('/api/services');
+        if (!res.ok) throw new Error();
+        SERVICES = (await res.json()).services;
+        renderServices();
+        // Admin o'zgartirgan yoki o'chirgan bo'lsa, tanlov moslanadi
+        const wanted = editing ? editing.service : selectedService && selectedService.name;
+        const keepId = selectedService && selectedService.id;
+        selectedService = SERVICES.find(s => s.id === keepId) || SERVICES.find(s => s.name === wanted) || null;
+        if (selectedService) markCard('services-list', selectedService.id);
+        checkForm();
+      } catch (e) {
+        showMsg('Xizmatlar ro\'yxatini yuklab bo\'lmadi. Qayta urinib ko\'ring.');
+      }
+    }
+
     function renderServices() {
       const container = document.getElementById('services-list');
       container.innerHTML = SERVICES.map(s => `
         <div class="card" data-id="${s.id}">
           <div>
             <div class="card-name">${esc(s.name)}</div>
-            <div class="card-meta">${esc(s.duration)}</div>
+            <div class="card-meta">${esc(s.duration)} daqiqa</div>
           </div>
-          <div class="card-price">${esc(s.price)}</div>
+          <div class="card-price">${esc(formatPrice(s.price))}</div>
         </div>`).join('');
       container.querySelectorAll('.card').forEach(card => {
         card.addEventListener('click', () => {
-          selectedService = SERVICES.find(s => s.id === parseInt(card.dataset.id));
+          selectedService = SERVICES.find(s => s.id === card.dataset.id);
           markCard('services-list', selectedService.id);
           checkForm();
         });
@@ -654,9 +686,12 @@
       try {
         const data = await postAdmin('/api/admin/masters', {});
         document.getElementById('admin-masters').style.display = 'block';
+        document.getElementById('admin-services').style.display = 'block';
         renderAdminMasters(data.masters);
+        renderAdminServices();
       } catch (e) {
         document.getElementById('admin-masters').style.display = 'none';
+        document.getElementById('admin-services').style.display = 'none';
       }
     }
 
@@ -710,6 +745,78 @@
       }
     });
 
+    // ===== ADMIN: XIZMATLARNI BOSHQARISH =====
+    let editingServiceId = null;
+
+    function fillServiceForm(service) {
+      editingServiceId = service ? service.id : null;
+      document.getElementById('service-name').value = service ? service.name : '';
+      document.getElementById('service-price').value = service ? service.price : '';
+      document.getElementById('service-duration').value = service ? service.duration : '';
+      document.getElementById('save-service-btn').textContent = service ? 'Saqlash' : 'Xizmat qo\'shish';
+      document.getElementById('cancel-service-btn').hidden = !service;
+    }
+
+    function renderAdminServices() {
+      const box = document.getElementById('admin-services-list');
+      box.innerHTML = SERVICES.map(s => `
+        <div class="admin-row">
+          <div>${esc(s.name)}<br><small>${esc(formatPrice(s.price))} · ${esc(s.duration)} daqiqa</small></div>
+          <div class="admin-actions">
+            <button class="admin-edit" data-id="${esc(s.id)}">Tahrirlash</button>
+            <button class="admin-remove" data-id="${esc(s.id)}">O'chirish</button>
+          </div>
+        </div>`).join('');
+      box.querySelectorAll('.admin-edit').forEach(btn => {
+        btn.addEventListener('click', () => {
+          fillServiceForm(SERVICES.find(s => s.id === btn.dataset.id));
+          document.getElementById('service-name').focus();
+        });
+      });
+      box.querySelectorAll('.admin-remove').forEach(btn => {
+        btn.addEventListener('click', () => removeService(SERVICES.find(s => s.id === btn.dataset.id)));
+      });
+    }
+
+    async function refreshServices() {
+      fillServiceForm(null);
+      await loadServices();
+      renderAdminServices();
+    }
+
+    function removeService(service) {
+      tg.showConfirm(`"${service.name}" xizmatini o'chirasizmi?`, async (ok) => {
+        if (!ok) return;
+        try {
+          await postAdmin('/api/admin/services/remove', { id: service.id });
+          showMsg(`"${service.name}" o'chirildi.`);
+          await refreshServices();
+        } catch (e) {
+          showMsg(e.message);
+        }
+      });
+    }
+
+    document.getElementById('cancel-service-btn').addEventListener('click', () => fillServiceForm(null));
+    document.getElementById('save-service-btn').addEventListener('click', async () => {
+      const btn = document.getElementById('save-service-btn');
+      btn.disabled = true;
+      try {
+        await postAdmin('/api/admin/services/save', {
+          id: editingServiceId,
+          name: document.getElementById('service-name').value,
+          price: document.getElementById('service-price').value,
+          duration: document.getElementById('service-duration').value,
+        });
+        showMsg('Xizmat saqlandi.');
+        await refreshServices();
+      } catch (e) {
+        showMsg(e.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
     // ===== BO'LIMLAR =====
     // Tahrirlashdan chiqqanda forma tozalanadi (eski bron ma'lumotlari qolib ketmasin)
     function resetForm() {
@@ -732,9 +839,9 @@
       const bookings = view === 'bookings';
       document.body.classList.toggle('view-bookings', bookings);
       if (bookings) {
+        servicesReady.then(loadAdminMasters);
         setPageHeader('Mening bronlarim', 'Bronlaringizni ko\'ring va boshqaring');
         loadBookings();
-        loadAdminMasters();
       } else {
         setPageHeader('Barber Bron', 'Xizmat tanlang va vaqt belgilang');
         loadSlots();   // bekor qilingan vaqtlar bo'sh bo'lib ko'rinsin
@@ -744,7 +851,7 @@
     document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => setView(t.dataset.view)));
 
     // ===== BOSHLANG'ICH HOLAT =====
-    renderServices();
+    const servicesReady = loadServices();
     loadMasters();
     document.getElementById('date-input').min = new Date().toISOString().split('T')[0];
 

@@ -215,14 +215,27 @@ function normalizeName(raw) {
   return n.length >= 2 && n.length <= 60 ? n : null;
 }
 
-// public/index.html dagi xizmatlar bilan bir xil bo'lishi kerak
-const SERVICES = ['Soch olish', 'Soqol olish', 'Soch + soqol'];
+// Boshlang'ich xizmatlar. Admin o'zgartirishlari Redis'dagi 'services' hash'ida saqlanadi
+const DEFAULT_SERVICES = {
+  1: { name: 'Soch olish', price: 50000, duration: 30 },
+  2: { name: 'Soqol olish', price: 30000, duration: 20 },
+  3: { name: 'Soch + soqol', price: 70000, duration: 50 },
+};
+
+// Bo'sh qiymat = o'chirilgan xizmat
+async function getServices() {
+  const merged = { ...DEFAULT_SERVICES, ...(await store.hgetall('services')) };
+  return Object.entries(merged)
+    .filter(([, v]) => v)
+    .map(([id, v]) => ({ id, ...parseStored(v) }))
+    .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+}
 // Ish vaqti: 09:00 dan 19:00 gacha
 const WORK_HOURS = Array.from({ length: 11 }, (_, i) => `${String(i + 9).padStart(2, '0')}:00`);
 
 // Xizmat, usta va soat ro'yxatda borligini tekshiradi; xato bo'lsa matn qaytaradi
-function choiceError(masters, service, master, time) {
-  if (!SERVICES.includes(service)) return 'Bunday xizmat yo\'q.';
+function choiceError(services, masters, service, master, time) {
+  if (!services.some((s) => s.name === service)) return 'Bunday xizmat yo\'q.';
   if (typeof master !== 'string' || !Object.hasOwn(masters, master)) return 'Bunday usta yo\'q.';
   if (!WORK_HOURS.includes(time)) return 'Ish vaqti 09:00 dan 19:00 gacha.';
   return null;
@@ -343,6 +356,7 @@ app.get('/api/slots/:date/:master', async (req, res) => {
 app.post('/api/booking', async (req, res) => {
   try {
     const M = await getMasters();
+    const S = await getServices();
     const { initData, service, master, date, time, clientName, clientPhone } = req.body;
 
     if (!verifyInitData(initData)) {
@@ -358,7 +372,7 @@ app.post('/api/booking', async (req, res) => {
     if (!validDateTime(date, time) || !master || !service) {
       return res.status(400).json({ error: 'Xizmat, usta, sana yoki vaqt noto\'g\'ri.' });
     }
-    const invalid = choiceError(M, service, master, time);
+    const invalid = choiceError(S, M, service, master, time);
     if (invalid) return res.status(400).json({ error: invalid });
     if (!isFutureSlot(date, time)) {
       return res.status(400).json({ error: 'O\'tib ketgan sana yoki vaqtni bron qilib bo\'lmaydi.' });
@@ -484,6 +498,7 @@ app.post('/api/booking/cancel', async (req, res) => {
 app.post('/api/booking/edit', async (req, res) => {
   try {
     const M = await getMasters();
+    const S = await getServices();
     const { initData, id, service, master, date, time } = req.body;
     if (!verifyInitData(initData)) {
       return res.status(403).json({ error: 'InitData tekshiruvi o\'tmadi.' });
@@ -508,7 +523,7 @@ app.post('/api/booking/edit', async (req, res) => {
     if (!service || !master || !validDateTime(date, time)) {
       return res.status(400).json({ error: 'Ma\'lumotlar to\'liq emas.' });
     }
-    const invalid = choiceError(M, service, master, time);
+    const invalid = choiceError(S, M, service, master, time);
     if (invalid) return res.status(400).json({ error: invalid });
     if (!isFutureSlot(date, time)) {
       return res.status(400).json({ error: 'O\'tib ketgan sana yoki vaqtni tanlab bo\'lmaydi.' });
@@ -628,6 +643,56 @@ app.post('/api/admin/masters/remove', async (req, res) => {
     await store.hset('masters', name, '');
     res.json({ success: true });
   } catch (e) {
+    res.status(500).json({ error: 'Server xatosi: ' + e.message });
+  }
+});
+
+// ===== XIZMATLAR =====
+app.get('/api/services', async (req, res) => {
+  try {
+    res.json({ services: await getServices() });
+  } catch (e) {
+    console.error('services:', e);
+    res.status(500).json({ error: 'Xizmatlarni yuklashda xato' });
+  }
+});
+
+// id bo'lsa tahrirlaydi, bo'lmasa yangi xizmat qo'shadi
+app.post('/api/admin/services/save', async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const name = String(req.body.name || '').trim().replace(/\s+/g, ' ');
+    const price = Number(req.body.price);
+    const duration = Number(req.body.duration);
+    if (name.length < 2 || name.length > 40) return res.status(400).json({ error: 'Xizmat nomi 2 tadan 40 tagacha belgi bo\'lishi kerak.' });
+    if (!Number.isInteger(price) || price < 1000 || price > 10000000) return res.status(400).json({ error: 'Narx 1 000 dan 10 000 000 so\'mgacha butun son bo\'lishi kerak.' });
+    if (!Number.isInteger(duration) || duration < 5 || duration > 240) return res.status(400).json({ error: 'Davomiylik 5 dan 240 daqiqagacha bo\'lishi kerak.' });
+
+    const services = await getServices();
+    const id = req.body.id ? String(req.body.id) : `s${Date.now()}`;
+    if (req.body.id && !services.some((s) => s.id === id)) return res.status(404).json({ error: 'Xizmat topilmadi.' });
+    if (services.some((s) => s.id !== id && s.name.toLowerCase() === name.toLowerCase())) {
+      return res.status(409).json({ error: 'Bu nomli xizmat allaqachon mavjud.' });
+    }
+    await store.hset('services', id, JSON.stringify({ name, price, duration }));
+    res.json({ success: true });
+  } catch (e) {
+    console.error('service save:', e);
+    res.status(500).json({ error: 'Server xatosi: ' + e.message });
+  }
+});
+
+app.post('/api/admin/services/remove', async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const id = String(req.body.id || '');
+    const services = await getServices();
+    if (!services.some((s) => s.id === id)) return res.status(404).json({ error: 'Xizmat topilmadi.' });
+    if (services.length === 1) return res.status(400).json({ error: 'Kamida bitta xizmat qolishi kerak.' });
+    await store.hset('services', id, '');
+    res.json({ success: true });
+  } catch (e) {
+    console.error('service remove:', e);
     res.status(500).json({ error: 'Server xatosi: ' + e.message });
   }
 });
