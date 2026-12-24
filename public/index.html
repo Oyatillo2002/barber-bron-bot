@@ -554,9 +554,19 @@
 
     function bookingCard(b, editUsed) {
       const people = `<div class="my-booking-meta">👤 ${esc(b.clientName)} · 📞 ${esc(b.clientPhone)}</div>`;
+      const info = [];
+      if (b.duration) info.push(`⏱ ${b.duration} daqiqa`);
+      if (b.payment) info.push(`💵 ${b.payment}`);
+      const infoLine = info.length ? `<div class="my-booking-meta">${esc(info.join(' · '))}</div>` : '';
+      const flags = [];
+      if (b.noShow) flags.push('⚠️ Kelmadi deb belgilangan');
+      if (b.clientNoShows) flags.push(`Kelmagan: ${b.clientNoShows} marta`);
+      const flagLine = flags.length ? `<div class="hint">${esc(flags.join(' · '))}</div>` : '';
       const actions = [];
       if (b.canEdit) actions.push(`<button class="edit-btn" data-action="edit" data-id="${esc(b.id)}">Tahrirlash</button>`);
       if (b.canTransfer) actions.push(`<button class="edit-btn" data-action="transfer" data-id="${esc(b.id)}">O'tkazish</button>`);
+      if (b.canNoShow) actions.push(`<button class="edit-btn" data-action="noshow" data-id="${esc(b.id)}">Kelmadi</button>`);
+      if (b.canResetNoShow) actions.push(`<button class="edit-btn" data-action="reset-noshow" data-client="${esc(b.clientId)}">Kelmaganlikni tozalash</button>`);
       if (b.canDelete) actions.push(`<button class="cancel-btn" data-action="cancel" data-id="${esc(b.id)}">Bekor qilish</button>`);
       const hint = b.own && !b.canEdit && editUsed ? '<div class="hint">Bugun tahrirlash imkoniyati ishlatilgan</div>' : '';
       return `
@@ -564,6 +574,8 @@
           <div class="my-booking-title">📅 ${esc(b.date)} ⏰ ${esc(b.time)}</div>
           <div class="my-booking-meta">💇 ${esc(b.service)} · 👨‍🎨 ${esc(b.master)}</div>
           ${people}
+          ${infoLine}
+          ${flagLine}
           ${hint}
           ${actions.length ? `<div class="my-booking-actions">${actions.join('')}</div>` : ''}
         </div>`;
@@ -616,6 +628,32 @@
           btn.addEventListener('click', () => {
             const b = currentBookings.find(x => x.id === btn.dataset.id);
             if (b) openTransfer(btn.closest('.my-booking'), b);
+          });
+        });
+        box.querySelectorAll('[data-action="noshow"]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            tg.showConfirm('Mijoz kelmadi deb belgilansinmi?', async (ok) => {
+              if (!ok) return;
+              try {
+                await postAdmin('/api/admin/bookings/noshow', { id: btn.dataset.id });
+                showMsg('"Kelmadi" deb belgilandi.', () => loadBookings());
+              } catch (e) {
+                showMsg(e.message);
+              }
+            });
+          });
+        });
+        box.querySelectorAll('[data-action="reset-noshow"]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            tg.showConfirm('Mijozning "kelmagan" hisobi tozalansinmi?', async (ok) => {
+              if (!ok) return;
+              try {
+                await postAdmin('/api/admin/clients/noshow-reset', { clientId: btn.dataset.client });
+                showMsg('Tozalandi.', () => loadBookings());
+              } catch (e) {
+                showMsg(e.message);
+              }
+            });
           });
         });
       } catch (error) {

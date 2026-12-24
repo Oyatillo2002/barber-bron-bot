@@ -230,19 +230,97 @@ async function getServices() {
     .map(([id, v]) => ({ id, ...parseStored(v) }))
     .sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
 }
-// Ish vaqti: 09:00 dan 19:00 gacha
-const WORK_HOURS = Array.from({ length: 11 }, (_, i) => `${String(i + 9).padStart(2, '0')}:00`);
+// Ish vaqti va slot qadami
+const WORK_START_MIN = 9 * 60;   // 09:00
+const WORK_END_MIN = 19 * 60;    // 19:00
+const SLOT_STEP_MIN = 30;        // boshlanish vaqtlari har 30 daqiqada
+const NOSHOW_LIMIT = 3;          // shundan ko'p "kelmadi" bo'lsa, mijoz bron qila olmaydi
+
+const pad2 = (n) => String(n).padStart(2, '0');
+const toMin = (t) => { const [h, m] = t.split(':').map(Number); return h * 60 + m; };
+const fromMin = (m) => `${pad2(Math.floor(m / 60))}:${pad2(m % 60)}`;
+
+const WORK_HOURS = [];
+for (let m = WORK_START_MIN; m < WORK_END_MIN; m += SLOT_STEP_MIN) WORK_HOURS.push(fromMin(m));
+
+// Xizmat davomiyligi 30 daqiqalik bo'laklarga bo'linadi (20 daqiqa = 1, 50 daqiqa = 2)
+function slotsNeeded(duration) {
+  return Math.max(1, Math.ceil((Number(duration) || SLOT_STEP_MIN) / SLOT_STEP_MIN));
+}
+
+// Bron egallaydigan barcha slot kalitlari; ish vaqtidan chiqsa null
+function coverKeys(date, time, master, duration) {
+  const start = toMin(time);
+  const keys = [];
+  for (let i = 0; i < slotsNeeded(duration); i++) {
+    const t = fromMin(start + i * SLOT_STEP_MIN);
+    if (!WORK_HOURS.includes(t)) return null;
+    keys.push(`slot:${date}:${t}:${master}`);
+  }
+  return keys;
+}
+
+function serviceDuration(services, name) {
+  const s = services.find((x) => x.name === name);
+  return s && s.duration ? Number(s.duration) : SLOT_STEP_MIN;
+}
+
+function bookingKeys(b) {
+  return Array.isArray(b.covers) && b.covers.length ? b.covers : [b.id];
+}
+
+// Hamma slotlarni birdaniga band qiladi; biri band bo'lsa, olingan qismini qaytarib, false qaytaradi
+async function acquireKeys(keys, value, ttl) {
+  const got = [];
+  for (const k of keys) {
+    if (await store.setNX(k, value, ttl)) {
+      got.push(k);
+    } else {
+      for (const g of got) await store.del(g);
+      return false;
+    }
+  }
+  return true;
+}
+
+async function indexBooking(b) {
+  await store.sadd(`user:${b.clientId}:bookings`, b.id);
+  await store.sadd(`master:${b.master}:bookings`, b.id);
+  await store.sadd('all:bookings', b.id);
+}
+
+async function releaseBooking(b) {
+  for (const k of bookingKeys(b)) await store.del(k);
+  await store.srem(`user:${b.clientId}:bookings`, b.id);
+  await store.srem(`master:${b.master}:bookings`, b.id);
+  await store.srem('all:bookings', b.id);
+}
+
+function startTime(date, time) {
+  return new Date(`${date}T${time}:00${TZ}`).getTime();
+}
+
+// Mijoz o'zi bekor qila/tahrirlay oladigan oxirgi vaqt (soat, standart 2)
+function cutoffHours() {
+  return Number(process.env.CANCEL_CUTOFF_HOURS ?? 2);
+}
+function beforeCutoff(b) {
+  return startTime(b.date, b.time) - Date.now() > cutoffHours() * 3600 * 1000;
+}
+function cutoffError() {
+  return `Bron boshlanishiga ${cutoffHours()} soatdan kam qolgan, o'zgartirib bo'lmaydi. Ustaga murojaat qiling.`;
+}
 
 // Xizmat, usta va soat ro'yxatda borligini tekshiradi; xato bo'lsa matn qaytaradi
 function choiceError(services, masters, service, master, time) {
   if (!services.some((s) => s.name === service)) return 'Bunday xizmat yo\'q.';
   if (typeof master !== 'string' || !Object.hasOwn(masters, master)) return 'Bunday usta yo\'q.';
-  if (!WORK_HOURS.includes(time)) return 'Ish vaqti 09:00 dan 19:00 gacha.';
+  if (!WORK_HOURS.includes(time)) return 'Bunday boshlanish vaqti yo\'q (09:00 dan 18:30 gacha, har 30 daqiqada).';
   return null;
 }
 
 function validDateTime(date, time) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:00$/.test(time);
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && /^\d{2}:(00|30)$/.test(time);
 }
 
 // Bron faqat kelajakdagi vaqt uchun (o'tgan sana/vaqt yo'q)
@@ -305,11 +383,17 @@ async function visibleBookings(userId) {
       await store.srem('all:bookings', key);
       continue;
     }
-    if (slotEnd(b.date, b.time) < now) continue;
-
+    const end = slotEnd(b.date, b.time);
     const own = String(b.clientId) === String(userId);
-    const canDelete = admin || own || (myMaster !== null && b.master === myMaster);
-    const canEdit = admin || (own && !editUsed);
+    const isMine = myMaster !== null && b.master === myMaster;
+    const canManage = admin || isMine;
+    // Tugagan bronni mijoz ko'rmaydi; admin/usta "kelmadi" belgilashi uchun 24 soat ko'radi
+    if (end < now && (!canManage || end < now - 86400 * 1000)) continue;
+
+    const finished = end < now;
+    const start = startTime(b.date, b.time);
+    const cutoffOk = beforeCutoff(b);
+    const clientNoShows = canManage ? (Number(await store.get(`noshow:${b.clientId}`)) || 0) : 0;
 
     out.push({
       id: b.id,
@@ -317,14 +401,20 @@ async function visibleBookings(userId) {
       time: b.time,
       master: b.master,
       service: b.service,
+      duration: b.duration || null,
+      payment: b.payment || 'naqd',
       clientName: b.clientName,
       clientPhone: b.clientPhone,
       clientUsername: b.clientUsername || null,
       clientId: b.clientId,
       own,
-      canEdit,
-      canDelete,
-      canTransfer: admin,
+      noShow: canManage ? !!b.noShow : undefined,
+      clientNoShows: canManage ? clientNoShows : undefined,
+      canEdit: !finished && (admin || (own && !editUsed && cutoffOk)),
+      canDelete: !finished && (admin || isMine || (own && cutoffOk)),
+      canTransfer: !finished && admin,
+      canNoShow: canManage && !b.noShow && start <= now,
+      canResetNoShow: admin && clientNoShows > 0,
     });
   }
 
@@ -378,9 +468,17 @@ app.post('/api/booking', async (req, res) => {
     if (!isFutureSlot(date, time)) {
       return res.status(400).json({ error: 'O\'tib ketgan sana yoki vaqtni bron qilib bo\'lmaydi.' });
     }
-
     if (M[master] !== undefined && String(M[master]) === user.id) {
       return res.status(403).json({ error: 'Usta o\'ziga o\'zi bron qila olmaydi.' });
+    }
+
+    const duration = serviceDuration(S, service);
+    const covers = coverKeys(date, time, master, duration);
+    if (!covers) return res.status(400).json({ error: 'Bu xizmat ish vaqti ichiga sig\'maydi (ish vaqti 19:00 gacha).' });
+
+    const admin = isAdmin(user.id);
+    if (!admin && (Number(await store.get(`noshow:${user.id}`)) || 0) >= NOSHOW_LIMIT) {
+      return res.status(403).json({ error: 'Bron qilish cheklangan. Ustaga murojaat qiling.' });
     }
 
     // Kunlik limit: bron QILINGAN kun bo'yicha (sana tanlashdan qat'i nazar)
@@ -395,13 +493,15 @@ app.post('/api/booking', async (req, res) => {
       });
     }
 
-    const key = `slot:${date}:${time}:${master}`;
     const booking = {
-      id: key,
+      id: covers[0],
+      covers,
       date,
       time,
       master,
       service,
+      duration,
+      payment: 'naqd',
       clientId: user.id,
       clientUsername: user.username,
       clientName: name,
@@ -409,17 +509,14 @@ app.post('/api/booking', async (req, res) => {
       createdAt: Date.now(),
     };
 
-    const locked = await store.setNX(key, JSON.stringify(booking), ttlUntilSlot(date, time));
+    const locked = await acquireKeys(covers, JSON.stringify(booking), ttlUntilSlot(date, time));
     if (!locked) {
       await store.decr(limitKey);
       return res.status(409).json({ error: 'Bu vaqt allaqachon band!' });
     }
+    await indexBooking(booking);
 
-    await store.sadd(`user:${user.id}:bookings`, key);
-    await store.sadd(`master:${master}:bookings`, key);
-    await store.sadd('all:bookings', key);
-
-    const msg = `🆕 Yangi buyurtma!\n\n👤 ${name}${user.username ? ' (@' + user.username + ')' : ''}\n🆔 ${user.id}\n📞 ${phone}\n💇 ${service}\n👨‍🎨 ${master}\n📅 ${date} ⏰ ${time}`;
+    const msg = `🆕 Yangi buyurtma!\n\n👤 ${name}${user.username ? ' (@' + user.username + ')' : ''}\n🆔 ${user.id}\n📞 ${phone}\n💇 ${service} (${duration} daqiqa)\n👨‍🎨 ${master}\n📅 ${date} ⏰ ${time}\n💵 To'lov: naqd`;
     await sendTelegram(ADMIN_CHAT_ID, msg);
     if (M[master]) await sendTelegram(M[master], msg);
 
@@ -465,16 +562,17 @@ app.post('/api/booking/cancel', async (req, res) => {
     if (!admin && !own && !isMaster) {
       return res.status(403).json({ error: 'Bu bronni bekor qilish huquqingiz yo\'q.' });
     }
+    if (own && !admin && !isMaster && !beforeCutoff(b)) {
+      return res.status(403).json({ error: cutoffError() });
+    }
 
-    await store.del(id);
-    await store.srem(`user:${b.clientId}:bookings`, id);
-    await store.srem(`master:${b.master}:bookings`, id);
-    await store.srem('all:bookings', id);
+    await releaseBooking(b);
 
     const details = `👤 ${b.clientName}\n📞 ${b.clientPhone}\n💇 ${b.service}\n👨‍🎨 ${b.master}\n📅 ${b.date} ⏰ ${b.time}`;
 
     if (admin) {
       await sendTelegram(ADMIN_CHAT_ID, `❌ Bron admin tomonidan bekor qilindi\n\n${details}`);
+      await sendTelegram(b.clientId, `❌ Bronngiz admin tomonidan bekor qilindi\n\n📅 ${b.date} ⏰ ${b.time}\n💇 ${b.service}`);
     } else if (isMaster) {
       const text = `❌ Bron usta tomonidan bekor qilindi\n\n${details}`;
       await sendTelegram(ADMIN_CHAT_ID, text);
@@ -493,7 +591,7 @@ app.post('/api/booking/cancel', async (req, res) => {
   }
 });
 
-// Bronni tahrirlash: faqat o'z bronini, kuniga bir marta
+// Bronni tahrirlash: mijoz o'z bronini kuniga bir marta; admin istalgan bronni cheklovsiz
 app.post('/api/booking/edit', async (req, res) => {
   try {
     const M = await getMasters();
@@ -514,6 +612,9 @@ app.post('/api/booking/edit', async (req, res) => {
     if (slotEnd(old.date, old.time) < Date.now()) {
       return res.status(403).json({ error: 'Bu bronning muddati o\'tgan.' });
     }
+    if (!admin && !beforeCutoff(old)) {
+      return res.status(403).json({ error: cutoffError() });
+    }
 
     const editKey = `edit:${user.id}:${todayTashkent()}`;
     if (!admin && (await store.get(editKey)) !== null) {
@@ -532,36 +633,36 @@ app.post('/api/booking/edit', async (req, res) => {
       return res.status(403).json({ error: 'Usta o\'ziga o\'zi bron qila olmaydi.' });
     }
 
-    const newKey = `slot:${date}:${time}:${master}`;
-    if (newKey !== id && (await store.get(newKey)) !== null) {
-      return res.status(409).json({ error: 'Bu vaqt allaqachon band!' });
-    }
+    const duration = serviceDuration(S, service);
+    const newCovers = coverKeys(date, time, master, duration);
+    if (!newCovers) return res.status(400).json({ error: 'Bu xizmat ish vaqti ichiga sig\'maydi.' });
 
-    // Tahrirlash huquqi atomar band qilinadi: parallel so'rovlar ikkita bron yaratolmaydi
+    // Tahrirlash huquqi atomar band qilinadi: parallel so'rovlar ikkita tahrirlay olmaydi
     if (!admin && !(await store.setNX(editKey, '1', 86400))) {
       return res.status(403).json({ error: 'Bugun bronni faqat bir marta tahrirlash mumkin.' });
     }
 
-    await store.del(id);
-    await store.srem(`user:${old.clientId}:bookings`, id);
-    await store.srem(`master:${old.master}:bookings`, id);
-    await store.srem('all:bookings', id);
-
-    // Mijoz ma'lumotlari (ism, telefon, username) o'zgarmaydi
-    const updated = { ...old, id: newKey, date, time, master, service, editedAt: Date.now() };
-    const ok = await store.setNX(newKey, JSON.stringify(updated), ttlUntilSlot(date, time));
+    // Eski bronni bo'shatamiz, yangisini band qilamiz; band bo'lsa eskisini qaytaramiz
+    await releaseBooking(old);
+    const updated = {
+      ...old,
+      id: newCovers[0],
+      covers: newCovers,
+      date,
+      time,
+      master,
+      service,
+      duration,
+      editedAt: Date.now(),
+    };
+    const ok = await acquireKeys(newCovers, JSON.stringify(updated), ttlUntilSlot(date, time));
     if (!ok) {
-      await store.setNX(id, JSON.stringify(old), ttlUntilSlot(old.date, old.time));
-      await store.sadd(`user:${old.clientId}:bookings`, id);
-      await store.sadd(`master:${old.master}:bookings`, id);
-      await store.sadd('all:bookings', id);
-      await store.del(editKey);
+      await acquireKeys(bookingKeys(old), JSON.stringify(old), ttlUntilSlot(old.date, old.time));
+      await indexBooking(old);
+      if (!admin) await store.del(editKey);
       return res.status(409).json({ error: 'Bu vaqt allaqachon band!' });
     }
-
-    await store.sadd(`user:${old.clientId}:bookings`, newKey);
-    await store.sadd(`master:${master}:bookings`, newKey);
-    await store.sadd('all:bookings', newKey);
+    await indexBooking(updated);
 
     const oldText = `${old.date} ${old.time} · ${old.service} · ${old.master}`;
     const newText = `${date} ${time} · ${service} · ${master}`;
@@ -722,6 +823,7 @@ app.post('/api/admin/bookings/transfer', async (req, res) => {
   try {
     if (!(await requireAdmin(req, res))) return;
     const M = await getMasters();
+    const S = await getServices();
     const { id, master, reason } = req.body;
     const note = String(req.body.note || '').trim().slice(0, 200);
 
@@ -740,26 +842,28 @@ app.post('/api/admin/bookings/transfer', async (req, res) => {
       return res.status(400).json({ error: 'Boshqa sabab uchun izoh yozing.' });
     }
 
-    // Yangi slot avval band qilinadi: yangi ustada vaqt band bo'lsa, eski bron o'zgarmaydi
-    const newKey = `slot:${old.date}:${old.time}:${master}`;
+    const duration = old.duration || serviceDuration(S, old.service);
+    const newCovers = coverKeys(old.date, old.time, master, duration);
+    if (!newCovers) return res.status(400).json({ error: 'Bu xizmat ish vaqti ichiga sig\'maydi.' });
+
+    // Yangi ustada slotlar bo'sh bo'lsa, bron ko'chadi; band bo'lsa eski bron o'zgarmaydi
+    await releaseBooking(old);
     const updated = {
       ...old,
-      id: newKey,
+      id: newCovers[0],
+      covers: newCovers,
       master,
       transferredAt: Date.now(),
       transferReason: reason,
       transferNote: note || null,
     };
-    const locked = await store.setNX(newKey, JSON.stringify(updated), ttlUntilSlot(old.date, old.time));
-    if (!locked) return res.status(409).json({ error: 'Yangi ustada bu vaqt band!' });
-
-    await store.del(id);
-    await store.srem(`user:${old.clientId}:bookings`, id);
-    await store.srem(`master:${old.master}:bookings`, id);
-    await store.srem('all:bookings', id);
-    await store.sadd(`user:${old.clientId}:bookings`, newKey);
-    await store.sadd(`master:${master}:bookings`, newKey);
-    await store.sadd('all:bookings', newKey);
+    const ok = await acquireKeys(newCovers, JSON.stringify(updated), ttlUntilSlot(old.date, old.time));
+    if (!ok) {
+      await acquireKeys(bookingKeys(old), JSON.stringify(old), ttlUntilSlot(old.date, old.time));
+      await indexBooking(old);
+      return res.status(409).json({ error: 'Yangi ustada bu vaqt band!' });
+    }
+    await indexBooking(updated);
 
     const reasonText = TRANSFER_REASONS[reason] + (note ? `\nIzoh: ${note}` : '');
     const when = `${old.date} ⏰ ${old.time}`;
@@ -771,6 +875,59 @@ app.post('/api/admin/bookings/transfer', async (req, res) => {
     res.json({ success: true });
   } catch (e) {
     console.error('transfer:', e);
+    res.status(500).json({ error: 'Server xatosi: ' + e.message });
+  }
+});
+
+// Mijoz kelmadi: admin yoki bron ustasi belgilaydi, faqat bron vaqti boshlangandan keyin
+app.post('/api/admin/bookings/noshow', async (req, res) => {
+  try {
+    const M = await getMasters();
+    const { initData, id } = req.body;
+    if (!verifyInitData(initData)) {
+      return res.status(403).json({ error: 'InitData tekshiruvi o\'tmadi.' });
+    }
+    const user = getUser(initData);
+    if (!user) return res.status(403).json({ error: 'Foydalanuvchi aniqlanmadi.' });
+
+    const b = await loadBooking(id);
+    if (!b) return res.status(404).json({ error: 'Bron topilmadi.' });
+    const admin = isAdmin(user.id);
+    const isMaster = M[b.master] !== undefined && String(M[b.master]) === user.id;
+    if (!admin && !isMaster) {
+      return res.status(403).json({ error: 'Bu amal faqat admin yoki usta uchun.' });
+    }
+    if (startTime(b.date, b.time) > Date.now()) {
+      return res.status(400).json({ error: 'Bron vaqti hali boshlanmagan.' });
+    }
+    if (b.noShow) {
+      return res.status(409).json({ error: 'Bu bron allaqachon "kelmadi" deb belgilangan.' });
+    }
+
+    const updated = { ...b, noShow: true, noShowAt: Date.now() };
+    for (const k of bookingKeys(b)) {
+      await store.set(k, JSON.stringify(updated), ttlUntilSlot(b.date, b.time));
+    }
+    const count = await store.incr(`noshow:${b.clientId}`, 365 * 86400);
+    await sendTelegram(ADMIN_CHAT_ID, `⚠️ "Kelmadi" belgilandi: ${b.clientName} (${b.date} ${b.time}). Jami: ${count} marta.`);
+
+    res.json({ success: true, count });
+  } catch (e) {
+    console.error('noshow:', e);
+    res.status(500).json({ error: 'Server xatosi: ' + e.message });
+  }
+});
+
+// Admin: mijozning "kelmadi" hisobini tozalaydi
+app.post('/api/admin/clients/noshow-reset', async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const clientId = String(req.body.clientId || '');
+    if (!/^\d{1,15}$/.test(clientId)) return res.status(400).json({ error: 'Mijoz ID noto\'g\'ri.' });
+    await store.del(`noshow:${clientId}`);
+    res.json({ success: true });
+  } catch (e) {
+    console.error('noshow-reset:', e);
     res.status(500).json({ error: 'Server xatosi: ' + e.message });
   }
 });
