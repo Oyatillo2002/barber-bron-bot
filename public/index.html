@@ -44,6 +44,11 @@
       -webkit-tap-highlight-color: transparent;
     }
     h1 { font-size: 22px; margin-bottom: 4px; }
+
+    /* Bo'limlar: Bron qilish | Bronlarim */
+    .tabs { display: flex; gap: 4px; padding: 4px; margin-bottom: 16px; background: var(--surface); border-radius: var(--radius); }
+    .tab { flex: 1; padding: 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 15px; font-weight: 600; cursor: pointer; }
+    .tab.active { background: var(--accent); color: var(--accent-ink); }
     .subtitle { color: var(--muted); font-size: 14px; margin-bottom: 20px; }
     .section { margin-bottom: 20px; }
     .section-title {
@@ -228,6 +233,10 @@
   </style>
 </head>
 <body>
+  <div class="tabs">
+    <button type="button" class="tab active" data-view="book">Bron qilish</button>
+    <button type="button" class="tab" data-view="bookings">Bronlarim</button>
+  </div>
   <h1 id="page-title">Barber Bron</h1>
   <p id="page-sub" class="subtitle">Xizmat tanlang va vaqt belgilang</p>
 
@@ -596,6 +605,7 @@
       editing = { id: b.id, date: b.date, time: b.time, master: b.master, service: b.service };
       document.body.classList.remove('view-bookings');
       document.body.classList.add('editing');
+      setActiveTab('book');
       setPageHeader('Bronni tahrirlash', 'Yangi xizmat, usta, sana yoki vaqtni tanlang');
 
       selectedService = SERVICES.find(s => s.name === b.service) || null;
@@ -700,19 +710,45 @@
       }
     });
 
+    // ===== BO'LIMLAR =====
+    // Tahrirlashdan chiqqanda forma tozalanadi (eski bron ma'lumotlari qolib ketmasin)
+    function resetForm() {
+      editing = null;
+      selectedService = selectedMaster = selectedDate = selectedTime = null;
+      markCard('services-list', null);
+      markCard('masters-list', null);
+      document.getElementById('date-input').value = '';
+      document.getElementById('slots-container').innerHTML = '';
+      document.body.classList.remove('editing');
+    }
+
+    function setActiveTab(view) {
+      document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.dataset.view === view));
+    }
+
+    function setView(view) {
+      if (editing) resetForm();
+      setActiveTab(view);
+      const bookings = view === 'bookings';
+      document.body.classList.toggle('view-bookings', bookings);
+      if (bookings) {
+        setPageHeader('Mening bronlarim', 'Bronlaringizni ko\'ring va boshqaring');
+        loadBookings();
+        loadAdminMasters();
+      } else {
+        setPageHeader('Barber Bron', 'Xizmat tanlang va vaqt belgilang');
+        loadSlots();   // bekor qilingan vaqtlar bo'sh bo'lib ko'rinsin
+        checkForm();
+      }
+    }
+    document.querySelectorAll('.tab').forEach(t => t.addEventListener('click', () => setView(t.dataset.view)));
+
     // ===== BOSHLANG'ICH HOLAT =====
     renderServices();
     loadMasters();
     document.getElementById('date-input').min = new Date().toISOString().split('T')[0];
 
-    if (VIEW_BOOKINGS) {
-      document.body.classList.add('view-bookings');
-      setPageHeader('Mening bronlarim', 'Bronlaringizni ko\'ring va boshqaring');
-      loadBookings();
-      loadAdminMasters();
-    } else {
-      checkForm();
-    }
+    setView(VIEW_BOOKINGS ? 'bookings' : 'book');
   </script>
 </body>
 </html>
