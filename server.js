@@ -324,6 +324,7 @@ async function visibleBookings(userId) {
       own,
       canEdit,
       canDelete,
+      canTransfer: admin,
     });
   }
 
@@ -703,6 +704,71 @@ app.post('/api/admin/services/remove', async (req, res) => {
     res.json({ success: true });
   } catch (e) {
     console.error('service remove:', e);
+    res.status(500).json({ error: 'Server xatosi: ' + e.message });
+  }
+});
+
+// ===== ADMIN: BRONNI BOSHQA USTAGA O'TKAZISH =====
+// Mijozdan tasdiqlash so'ralmaydi: o'zgarish haqida faqat xabar yuboriladi
+const TRANSFER_REASONS = {
+  master_left: 'Usta ish joyini tark etdi',
+  schedule: 'Ish grafigi o\'zgardi',
+  other: 'Boshqa sabab',
+};
+
+app.post('/api/admin/bookings/transfer', async (req, res) => {
+  try {
+    if (!(await requireAdmin(req, res))) return;
+    const M = await getMasters();
+    const { id, master, reason } = req.body;
+    const note = String(req.body.note || '').trim().slice(0, 200);
+
+    const old = await loadBooking(id);
+    if (!old) return res.status(404).json({ error: 'Bron topilmadi.' });
+    if (slotEnd(old.date, old.time) < Date.now()) {
+      return res.status(400).json({ error: 'Bu bronning muddati o\'tgan.' });
+    }
+    if (!Object.hasOwn(M, master) || master === old.master) {
+      return res.status(400).json({ error: 'Yangi usta noto\'g\'ri tanlangan.' });
+    }
+    if (!Object.hasOwn(TRANSFER_REASONS, reason)) {
+      return res.status(400).json({ error: 'Sabab noto\'g\'ri tanlangan.' });
+    }
+    if (reason === 'other' && !note) {
+      return res.status(400).json({ error: 'Boshqa sabab uchun izoh yozing.' });
+    }
+
+    // Yangi slot avval band qilinadi: yangi ustada vaqt band bo'lsa, eski bron o'zgarmaydi
+    const newKey = `slot:${old.date}:${old.time}:${master}`;
+    const updated = {
+      ...old,
+      id: newKey,
+      master,
+      transferredAt: Date.now(),
+      transferReason: reason,
+      transferNote: note || null,
+    };
+    const locked = await store.setNX(newKey, JSON.stringify(updated), ttlUntilSlot(old.date, old.time));
+    if (!locked) return res.status(409).json({ error: 'Yangi ustada bu vaqt band!' });
+
+    await store.del(id);
+    await store.srem(`user:${old.clientId}:bookings`, id);
+    await store.srem(`master:${old.master}:bookings`, id);
+    await store.srem('all:bookings', id);
+    await store.sadd(`user:${old.clientId}:bookings`, newKey);
+    await store.sadd(`master:${master}:bookings`, newKey);
+    await store.sadd('all:bookings', newKey);
+
+    const reasonText = TRANSFER_REASONS[reason] + (note ? `\nIzoh: ${note}` : '');
+    const when = `${old.date} ⏰ ${old.time}`;
+    await sendTelegram(old.clientId, `ℹ️ Bronngiz o'zgartirildi\n\n📅 ${when}\n💇 ${old.service}\n👨‍🎨 Eski usta: ${old.master}\n👨‍🎨 Yangi usta: ${master}\nSabab: ${reasonText}\n\nBu o'zgarish uchun tasdiqlash shart emas. Agar bu sizga mos kelmasa, botda bronni bekor qilishingiz mumkin.`);
+    await sendTelegram(M[master], `🔁 Sizga yangi bron o'tkazildi\n\n👤 ${old.clientName}\n📞 ${old.clientPhone}\n💇 ${old.service}\n📅 ${when}\nSabab: ${reasonText}`);
+    await sendTelegram(M[old.master], `🔁 Bron boshqa ustaga o'tkazildi\n\n👤 ${old.clientName}\n📅 ${when}\nYangi usta: ${master}\nSabab: ${reasonText}`);
+    await sendTelegram(ADMIN_CHAT_ID, `✅ Bron o'tkazildi: ${old.clientName}, ${when}\n${old.master} → ${master}\nMijozga xabar yuborildi.`);
+
+    res.json({ success: true });
+  } catch (e) {
+    console.error('transfer:', e);
     res.status(500).json({ error: 'Server xatosi: ' + e.message });
   }
 });

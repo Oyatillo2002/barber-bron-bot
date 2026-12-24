@@ -225,6 +225,10 @@
     .admin-form input { width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 10px; border-radius: 8px; border: 1px solid var(--border, #ccc); font-size: 15px; }
     .admin-form button { width: 100%; padding: 10px; border: 0; border-radius: 8px; background: var(--success, #10b981); color: #fff; font-size: 15px; }
     .admin-remove { padding: 6px 10px; border: 0; border-radius: 6px; background: #dc2626; color: #fff; }
+    .transfer-form { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+    .transfer-form select, .transfer-form input { padding: 8px; border-radius: 8px; border: 1px solid var(--border, #ccc); font-size: 14px; }
+    .transfer-form button { padding: 10px; border: 0; border-radius: 8px; background: var(--success, #10b981); color: #fff; font-size: 15px; }
+    .transfer-form button:disabled { opacity: .5; }
 
     /* Rejimlar: bronlar ko'rinishi yoki tahrirlash */
     #my-section { display: none; }
@@ -552,6 +556,7 @@
       const people = `<div class="my-booking-meta">👤 ${esc(b.clientName)} · 📞 ${esc(b.clientPhone)}</div>`;
       const actions = [];
       if (b.canEdit) actions.push(`<button class="edit-btn" data-action="edit" data-id="${esc(b.id)}">Tahrirlash</button>`);
+      if (b.canTransfer) actions.push(`<button class="edit-btn" data-action="transfer" data-id="${esc(b.id)}">O'tkazish</button>`);
       if (b.canDelete) actions.push(`<button class="cancel-btn" data-action="cancel" data-id="${esc(b.id)}">Bekor qilish</button>`);
       const hint = b.own && !b.canEdit && editUsed ? '<div class="hint">Bugun tahrirlash imkoniyati ishlatilgan</div>' : '';
       return `
@@ -607,9 +612,53 @@
         box.querySelectorAll('[data-action="cancel"]').forEach(btn => {
           btn.addEventListener('click', () => cancelBooking(btn.dataset.id, btn));
         });
+        box.querySelectorAll('[data-action="transfer"]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const b = currentBookings.find(x => x.id === btn.dataset.id);
+            if (b) openTransfer(btn.closest('.my-booking'), b);
+          });
+        });
       } catch (error) {
         box.innerHTML = `<div class="error">${esc(error.message)}</div>`;
       }
+    }
+
+    // Admin: bronni boshqa ustaga o'tkazish formasi (tasdiqlash mijozdan so'ralmaydi)
+    function openTransfer(card, b) {
+      const open = card.querySelector('.transfer-form');
+      if (open) return open.remove();
+      const others = MASTERS.map(m => m.name).filter(n => n !== b.master);
+      if (!others.length) return showMsg('Boshqa usta yo\'q.');
+
+      const form = document.createElement('div');
+      form.className = 'transfer-form';
+      form.innerHTML = `
+        <select class="tr-master">${others.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join('')}</select>
+        <select class="tr-reason">
+          <option value="master_left">Usta ish joyini tark etdi</option>
+          <option value="schedule">Ish grafigi o'zgardi</option>
+          <option value="other">Boshqa sabab</option>
+        </select>
+        <input class="tr-note" type="text" maxlength="200" placeholder="Izoh (boshqa sabab uchun majburiy)">
+        <button class="tr-submit" type="button">Tasdiqlash</button>`;
+      card.appendChild(form);
+
+      form.querySelector('.tr-submit').addEventListener('click', async (e) => {
+        const btn = e.currentTarget;
+        btn.disabled = true;
+        try {
+          await postAdmin('/api/admin/bookings/transfer', {
+            id: b.id,
+            master: form.querySelector('.tr-master').value,
+            reason: form.querySelector('.tr-reason').value,
+            note: form.querySelector('.tr-note').value.trim(),
+          });
+          showMsg('Bron yangi ustaga o\'tkazildi. Mijozga xabar yuborildi.', () => loadBookings());
+        } catch (err) {
+          showMsg(err.message);
+          btn.disabled = false;
+        }
+      });
     }
 
     function cancelBooking(id, btn) {
