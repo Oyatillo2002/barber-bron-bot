@@ -309,7 +309,7 @@ async function visibleBookings(userId) {
 
     const own = String(b.clientId) === String(userId);
     const canDelete = admin || own || (myMaster !== null && b.master === myMaster);
-    const canEdit = own && (admin || !editUsed);
+    const canEdit = admin || (own && !editUsed);
 
     out.push({
       id: b.id,
@@ -507,7 +507,8 @@ app.post('/api/booking/edit', async (req, res) => {
 
     const old = await loadBooking(id);
     if (!old) return res.status(404).json({ error: 'Bron topilmadi.' });
-    if (String(old.clientId) !== user.id) {
+    const admin = isAdmin(user.id);
+    if (!admin && String(old.clientId) !== user.id) {
       return res.status(403).json({ error: 'Faqat o\'z broningizni tahrirlay olasiz.' });
     }
     if (slotEnd(old.date, old.time) < Date.now()) {
@@ -515,7 +516,6 @@ app.post('/api/booking/edit', async (req, res) => {
     }
 
     const editKey = `edit:${user.id}:${todayTashkent()}`;
-    const admin = isAdmin(user.id);
     if (!admin && (await store.get(editKey)) !== null) {
       return res.status(403).json({ error: 'Bugun bronni faqat bir marta tahrirlash mumkin.' });
     }
@@ -571,6 +571,9 @@ app.post('/api/booking/edit', async (req, res) => {
     if (M[master]) await sendTelegram(M[master], text);
     if (M[old.master] && old.master !== master) await sendTelegram(M[old.master], text);
     await sendTelegram(user.id, `✏️ Bron yangilandi: ${newText}`);
+    if (admin && String(old.clientId) !== user.id) {
+      await sendTelegram(old.clientId, `✏️ Bronngiz o'zgartirildi\n\nEndi: ${newText}`);
+    }
 
     res.json({ success: true });
   } catch (e) {
