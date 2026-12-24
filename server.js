@@ -153,9 +153,9 @@ function normalizeMasterName(raw) {
   return /^[\p{L} ]{5,40}$/u.test(n) ? n : null;
 }
 
-// Kunlik limit: admin 2 ta, oddiy foydalanuvchi 1 ta
+// Kunlik limit: oddiy foydalanuvchi 1 ta, admin cheklanmagan (test uchun)
 function maxPerDay(userId) {
-  return isAdmin(userId) ? 2 : 1;
+  return isAdmin(userId) ? Infinity : 1;
 }
 
 // ===== INITDATA =====
@@ -295,7 +295,7 @@ async function visibleBookings(userId) {
     keys = [...new Set(keys)];
   }
 
-  const editUsed = (await store.get(`edit:${userId}:${todayTashkent()}`)) !== null;
+  const editUsed = !admin && (await store.get(`edit:${userId}:${todayTashkent()}`)) !== null;
   const now = Date.now();
   const out = [];
 
@@ -309,7 +309,7 @@ async function visibleBookings(userId) {
 
     const own = String(b.clientId) === String(userId);
     const canDelete = admin || own || (myMaster !== null && b.master === myMaster);
-    const canEdit = own && !editUsed;
+    const canEdit = own && (admin || !editUsed);
 
     out.push({
       id: b.id,
@@ -391,9 +391,7 @@ app.post('/api/booking', async (req, res) => {
     if ((await store.incr(limitKey, 86400 * 2)) > max) {
       await store.decr(limitKey);
       return res.status(403).json({
-        error: max === 1
-          ? 'Bugun siz allaqachon bron qilgansiz. Bir kunda faqat bitta bron qilish mumkin.'
-          : 'Bugun bron limiti (2 ta) tugagan.',
+        error: 'Bugun siz allaqachon bron qilgansiz. Bir kunda faqat bitta bron qilish mumkin.',
       });
     }
 
@@ -517,7 +515,8 @@ app.post('/api/booking/edit', async (req, res) => {
     }
 
     const editKey = `edit:${user.id}:${todayTashkent()}`;
-    if ((await store.get(editKey)) !== null) {
+    const admin = isAdmin(user.id);
+    if (!admin && (await store.get(editKey)) !== null) {
       return res.status(403).json({ error: 'Bugun bronni faqat bir marta tahrirlash mumkin.' });
     }
 
@@ -539,7 +538,7 @@ app.post('/api/booking/edit', async (req, res) => {
     }
 
     // Tahrirlash huquqi atomar band qilinadi: parallel so'rovlar ikkita bron yaratolmaydi
-    if (!(await store.setNX(editKey, '1', 86400))) {
+    if (!admin && !(await store.setNX(editKey, '1', 86400))) {
       return res.status(403).json({ error: 'Bugun bronni faqat bir marta tahrirlash mumkin.' });
     }
 
@@ -852,6 +851,53 @@ app.get('/api/cron/webhook-check', async (req, res) => {
   } catch (e) {
     console.error('webhook-check:', e);
     await sendTelegram(ADMIN_CHAT_ID, `⚠️ Kunlik tekshiruv bajarilmadi: ${e.message}\n\nNima qilish kerak:\n${adviceFor(e.message)}`);
+    res.status(500).json({ error: e.message });
+  }
+});
+
+// ===== KUNLIK ESLATMA (Vercel Cron: 07:00 Toshkent) =====
+app.get('/api/cron/daily-reminders', async (req, res) => {
+  if (!process.env.CRON_SECRET || req.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`) {
+    return res.sendStatus(401);
+  }
+  try {
+    const M = await getMasters();
+    const today = todayTashkent();
+    const now = Date.now();
+    const todays = [];
+    for (const key of await store.smembers('all:bookings')) {
+      const b = await loadBooking(key);
+      if (b && b.date === today && slotEnd(b.date, b.time) >= now) todays.push(b);
+    }
+    todays.sort((a, b) => a.time.localeCompare(b.time));
+
+    // Mijozga: o'zining bugungi bronlari
+    const byClient = new Map();
+    for (const b of todays) {
+      if (!byClient.has(b.clientId)) byClient.set(b.clientId, []);
+      byClient.get(b.clientId).push(b);
+    }
+    for (const [clientId, list] of byClient) {
+      const lines = list.map(b => `⏰ ${b.time} · 💇 ${b.service} · 👨‍🎨 ${b.master}`).join('\n');
+      await sendTelegram(clientId, `🌅 Assalomu alaykum! Bugun (${today}) sizning bronlaringiz:\n\n${lines}\n\nKutib qolamiz!`);
+    }
+
+    // Ustaga: o'ziga tegishli bugungi bronlar
+    const byMaster = new Map();
+    for (const b of todays) {
+      if (!byMaster.has(b.master)) byMaster.set(b.master, []);
+      byMaster.get(b.master).push(b);
+    }
+    for (const [name, list] of byMaster) {
+      if (!M[name]) continue;
+      const lines = list.map(b => `⏰ ${b.time} · 👤 ${b.clientName} · 💇 ${b.service}`).join('\n');
+      await sendTelegram(M[name], `📋 Bugungi bronlaringiz (${today}):\n\n${lines}`);
+    }
+
+    await sendTelegram(ADMIN_CHAT_ID, `📊 Bugungi bronlar (${today}): ${todays.length} ta`);
+    res.json({ ok: true, date: today, bookings: todays.length, clients: byClient.size });
+  } catch (e) {
+    console.error('daily-reminders:', e);
     res.status(500).json({ error: e.message });
   }
 });
